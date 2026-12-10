@@ -197,7 +197,12 @@ hd_drive *hd_open_drive(uint64_t entry_id, int32_t *out_error) {
         return NULL;
     }
     io_registry_entry_t authoring = authoring_ancestor(service);
-    io_service_t target = authoring != IO_OBJECT_NULL ? authoring : service;
+    if (authoring == IO_OBJECT_NULL) {
+        IOObjectRelease(service);
+        if (out_error) *out_error = kIOReturnUnsupported;
+        return NULL;
+    }
+    io_service_t target = authoring;
 
     hd_drive *drive = calloc(1, sizeof(hd_drive));
     if (drive == NULL) {
@@ -263,6 +268,14 @@ hd_exec_result hd_exec_cdb(hd_drive *drive, const uint8_t *cdb, uint8_t cdb_leng
     hd_exec_result result;
     memset(&result, 0, sizeof(result));
     if (drive == NULL || drive->task == NULL || cdb == NULL || cdb_length < 6 || cdb_length > 16) {
+        result.io_return = kIOReturnBadArgument;
+        return result;
+    }
+    if (direction != HD_DIR_NONE && direction != HD_DIR_WRITE && direction != HD_DIR_READ) {
+        result.io_return = kIOReturnBadArgument;
+        return result;
+    }
+    if (direction != HD_DIR_NONE && length > 0 && buffer == NULL) {
         result.io_return = kIOReturnBadArgument;
         return result;
     }

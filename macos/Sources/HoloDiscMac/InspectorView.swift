@@ -72,7 +72,6 @@ struct DesignInspector: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("Return to Disc Settings")
 
         // Multi-selection identity header
         HStack(spacing: 8) {
@@ -227,7 +226,6 @@ struct DesignInspector: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("Return to Disc Settings")
 
         // Layer identity row
         HStack(spacing: 8) {
@@ -326,21 +324,14 @@ struct DesignInspector: View {
 
         InspectorSection("Placement") {
             if layer.wrappedValue.kind != .curvedText3D {
-                HoverResetRow(
-                    isModified: layer.wrappedValue.fillMode != .ring,
-                    help: "Reset Fill Mode to Default",
-                    onReset: { model.setFillMode(layer.wrappedValue.id, .ring) }
-                ) {
-                    SegmentedRow(
-                        title: "Fill Mode",
-                        selection: Binding(
-                            get: { layer.wrappedValue.fillMode },
-                            set: { model.setFillMode(layer.wrappedValue.id, $0) }
-                        ),
-                        options: LayerFillMode.allCases.map { ($0, $0.label) }
-                    )
-                    .help("Place on a specific ring or fill the full 116 mm disc")
-                }
+                SegmentedRow(
+                    title: "Fill Mode",
+                    selection: Binding(
+                        get: { layer.wrappedValue.fillMode },
+                        set: { model.setFillMode(layer.wrappedValue.id, $0) }
+                    ),
+                    options: LayerFillMode.allCases.map { ($0, $0.label) }
+                )
             }
             if isCover {
                 InstrumentSlider(
@@ -532,7 +523,6 @@ struct DesignInspector: View {
                         }
                     }
                     .controlSize(.small)
-                    .help(current == .kaleidoscope ? "Mirror folds around the disc" : "Copies spaced evenly around 360°")
                 }
             }
             if current != .none {
@@ -798,7 +788,6 @@ struct DesignInspector: View {
             InspectorSection("Disc") {
                 TextField("Disc title", text: $model.project.title)
                     .textFieldStyle(.roundedBorder)
-                    .help("Volume label burned onto the disc")
 
                 HStack(spacing: 12) {
                     Label("\(model.project.layers.count) layer\(model.project.layers.count == 1 ? "" : "s")",
@@ -1173,18 +1162,19 @@ struct AnimateInspector: View {
     var body: some View {
         let anim = $model.discAnimation
         InspectorSection(
-            "Animation",
+            "Motion",
             isModified: model.project.animation.mode != .static3D,
-            resetHelp: "Reset Animation Mode to Default",
+            resetHelp: "Turn Motion Off",
             onReset: {
                 model.checkpoint()
                 model.project.animation.mode = .static3D
             }
         ) {
             SegmentedRow(
-                title: "Animation Mode",
+                title: "Motion Mode",
                 selection: anim.mode,
-                options: DiscAnimationMode.allCases.map { ($0, $0.label) }
+                options: DiscAnimationMode.allCases.map { ($0, $0.label) },
+                equalWidth: true
             )
             Text(modeCaption)
                 .font(Theme.caption)
@@ -1193,7 +1183,7 @@ struct AnimateInspector: View {
 
             if model.project.renderStyle == .stereoParallax3D && model.project.animation.mode != .static3D {
                 NativeBanner(
-                    text: "Tilt animation overrides straight-on 3D Stereo. Switch back to Static 3D for binocular depth.",
+                    text: "Motion overrides straight-on 3D Stereo. Switch back to Off for binocular depth.",
                     symbol: "info.circle.fill",
                     tone: .warn
                 )
@@ -1203,9 +1193,9 @@ struct AnimateInspector: View {
         if model.project.animation.mode != .static3D {
             Divider()
             InspectorSection(
-                "Motion",
+                "Style",
                 isModified: model.project.animation.preset != .spin,
-                resetHelp: "Reset Motion Preset to Default",
+                resetHelp: "Reset Motion Style to Default",
                 onReset: {
                     model.checkpoint()
                     model.project.animation.preset = .spin
@@ -1256,7 +1246,6 @@ struct AnimateInspector: View {
                     Label("Import GIF or Frame Sequence…", systemImage: "film.stack")
                 }
                 .controlSize(.small)
-                .help("Animated .gif, or several .png / .jpg frames (sorted by filename)")
             }
         }
 
@@ -1271,7 +1260,7 @@ struct AnimateInspector: View {
 
     private var modeCaption: String {
         switch model.project.animation.mode {
-        case .static3D: "Classic parallax: the scene shifts in depth as the disc turns under a lamp."
+        case .static3D: "No animation — renders as a static 3D hologram with normal depth parallax."
         case .tiltFlipbook: "Frames play left to right as you tilt the disc between −25° and +25° under one light."
         case .turntable: "Keyframes are laid around the clock face and replay as the disc spins."
         }
@@ -1607,7 +1596,6 @@ struct BlueprintCards: View {
                         Label(blueprint.centerShape.label, systemImage: blueprint.centerShape.symbol)
                     }
                     .controlSize(.small)
-                    .help("Use the parametric shape instead")
                 }
             }
             .padding(12)
@@ -1699,7 +1687,7 @@ private struct SelectedLayerCompactRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .help("Select only \(name)")
+        .accessibilityLabel("Select only \(name)")
     }
 }
 
@@ -1721,7 +1709,6 @@ private struct InspectorIconButton: View {
         .buttonStyle(.plain)
         .foregroundStyle(hovered ? .primary : .secondary)
         .onHover { hovered = $0 }
-        .help(help)
         .accessibilityLabel(help)
     }
 }
@@ -1791,7 +1778,7 @@ private struct InspectorActionButton: View {
         .disabled(disabled)
         .opacity(disabled ? 0.55 : 1)
         .onHover { hovered = $0 }
-        .help(help)
+        .accessibilityLabel(help)
     }
 }
 
@@ -1830,7 +1817,6 @@ private struct SymmetryModeButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .help(mode.label)
         .accessibilityLabel(mode.label)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

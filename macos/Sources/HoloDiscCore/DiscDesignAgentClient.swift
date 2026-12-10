@@ -896,10 +896,21 @@ public struct DiscDesignAgentClient: Sendable {
         throw DiscDesignAgentError.noImage
     }
 
-    public static func geminiErrorMessage(from data: Data) -> String {
+    public static func geminiErrorMessage(from data: Data, redacting secret: String? = nil) -> String {
         guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let error = json["error"] as? [String: Any],
-              let message = error["message"] as? String else { return "" }
+              var message = error["message"] as? String else { return "" }
+        if let secret, secret.count >= 8 {
+            message = message.replacingOccurrences(of: secret, with: "[redacted]")
+        }
+        // Scrub common Google/OpenAI/Vercel API key shapes if echoed verbatim by an upstream error.
+        let patterns = [#"AIza[0-9A-Za-z\-_]{20,}"#, #"sk-[A-Za-z0-9\-_]{20,}"#, #"vck_[A-Za-z0-9\-_]{16,}"#]
+        for pattern in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern) {
+                let range = NSRange(message.startIndex..<message.endIndex, in: message)
+                message = regex.stringByReplacingMatches(in: message, range: range, withTemplate: "[redacted]")
+            }
+        }
         return message
     }
 }

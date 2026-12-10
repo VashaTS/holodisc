@@ -141,6 +141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AppearanceManager.shared.applyCurrentAppearance()
         AppIconManager.shared.applyCurrentIcon()
         GoogleFontLibrary.shared.registerCachedFonts()
+        BurnNotificationManager.shared.configureIfBundled()
         NSApp.activate(ignoringOtherApps: true)
         StudioSnapshotQA.runIfRequested()
         StudioE2EHarness.runIfRequested()
@@ -188,6 +189,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated {
+            BurnLiveActivityController.shared.clearSession()
             if !allowUnsavedTermination { _ = StudioModel.shared.saveNowSync() }
         }
     }
@@ -270,12 +272,12 @@ struct ContentView: View {
             }
         }
         .tint(Theme.accent)
-        .overlay(alignment: .bottomTrailing) {
+        .overlay(alignment: .topTrailing) {
             if model.hasBurnSession && !model.showBurnSheet {
                 BurnQueueDrawer(model: model)
                     .padding(.trailing, (!model.showHome && model.showInspector) ? 326 : 18)
-                    .padding(.bottom, 18)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .padding(.top, 14)
+                    .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
         .animation(.snappy(duration: 0.24, extraBounce: 0.04), value: model.hasBurnSession && !model.showBurnSheet)
@@ -305,13 +307,11 @@ struct ContentView: View {
                 Label("Undo", systemImage: "arrow.uturn.backward")
             }
             .disabled(!model.canUndo)
-            .help("Undo (⌘Z)")
 
             Button { model.redo() } label: {
                 Label("Redo", systemImage: "arrow.uturn.forward")
             }
             .disabled(!model.canRedo)
-            .help("Redo (⇧⌘Z)")
         }
 
         ToolbarItem(placement: .navigation) {
@@ -335,12 +335,13 @@ struct ContentView: View {
                 Label("More Tools", systemImage: "ellipsis.circle")
             }
             .menuIndicator(.hidden)
-            .help("Connect Agents, Zoetrope Decal, Export ISO, and Saved 3D Assets")
         }
 
         ToolbarItem(placement: .principal) {
-            StudioModePicker(selection: $model.mode)
-                .help("Design · Animate · Files (⌘1 ⌘2 ⌘3)")
+            StudioModePicker(
+                selection: $model.mode,
+                hasActiveMotion: model.project.animation.mode != .static3D
+            )
         }
         .hideSharedToolbarBackground()
 
@@ -366,7 +367,7 @@ struct ContentView: View {
         Button { model.toggleInspector() } label: {
             Label("Inspector", systemImage: "sidebar.trailing")
         }
-        .help(model.showInspector ? "Hide Inspector (⌥⌘I)" : "Show Inspector (⌥⌘I)")
+        .accessibilityLabel(model.showInspector ? "Hide Inspector" : "Show Inspector")
     }
 }
 
@@ -374,6 +375,7 @@ struct ContentView: View {
 /// rendered with native macOS 26 Liquid Glass (and translucent material fallback on macOS 14–15).
 private struct StudioModePicker: View {
     @Binding var selection: StudioMode
+    var hasActiveMotion: Bool = false
     @State private var hovered: StudioMode?
     @Namespace private var glassNamespace
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -403,6 +405,12 @@ private struct StudioModePicker: View {
                         Text(mode.label)
                             .font(.system(size: 12, weight: active ? .semibold : .medium))
                             .foregroundStyle(active || isHovered ? .primary : .secondary)
+                        if mode == .animate && hasActiveMotion {
+                            Circle()
+                                .fill(Theme.accent)
+                                .frame(width: 5, height: 5)
+                                .accessibilityHidden(true)
+                        }
                     }
                     .padding(.horizontal, 11)
                     .frame(height: 24)
@@ -565,7 +573,7 @@ private struct BurnDiscToolbarButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .help("Burn Disc to BD-R Drive (⌘B)")
+        .accessibilityLabel("Burn Disc")
     }
 }
 
@@ -679,8 +687,8 @@ struct DriveStatusMenu: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help(helpText)
         .accessibilityLabel("Optical drive status: \(label)")
+        .accessibilityHint(helpText)
     }
 }
 

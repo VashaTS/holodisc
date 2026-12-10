@@ -335,6 +335,10 @@ extension ProjectStore {
         return data
     }
 
+    /// Hard upper bounds on binary mesh assets so untrusted `.holodisc` files cannot exhaust memory.
+    private static let maxMeshVertices: UInt32 = 10_000_000
+    private static let maxMeshIndices: UInt32 = 30_000_000
+
     /// Reads `HDM1` data back, keeping the stored normals. Throws `.corrupt(file:reason:)` unless the
     /// magic matches, the length is exactly what the header promises, the indices form whole triangles
     /// of existing vertices and every position is finite.
@@ -343,6 +347,9 @@ extension ProjectStore {
         let promised = UInt64(assetHeaderSize) + UInt64(vertexCount) * 24 + UInt64(indexCount) * 4
         try requireLength(data.count, promised: promised, content: "\(vertexCount) vertices and \(indexCount) indices",
                           file: file)
+        guard vertexCount <= maxMeshVertices, indexCount <= maxMeshIndices else {
+            throw ProjectStoreError.corrupt(file: file, reason: "mesh exceeds maximum supported geometry limits")
+        }
         var positions: [SIMD3<Float>] = [], normals: [SIMD3<Float>] = [], indices: [UInt32] = []
         data.withUnsafeBytes { raw in
             func word(_ offset: Int) -> UInt32 {
@@ -781,9 +788,9 @@ extension ProjectStore {
         decoder.dateDecodingStrategy = .iso8601
 
         let summaries: [SavedProjectSummary] = candidates.compactMap { url in
-            let jsonURL = url.appending(path: Self.projectFileName)
-            guard let data = try? Data(contentsOf: jsonURL, options: .mappedIfSafe),
+            guard let data = try? Self.read(Self.projectFileName, in: url),
                   let peek = try? decoder.decode(ProjectHeaderPeek.self, from: data) else { return nil }
+            let jsonURL = url.appending(path: Self.projectFileName)
             let fileMod = (try? jsonURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
                 ?? (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
                 ?? .distantPast
@@ -898,7 +905,8 @@ private struct ProjectFile: Codable {
         for (index, record) in layers.enumerated() {
             built.append(try record.layer(number: index + 1, assets: &assets))
         }
-        return DiscProject(title: title, layers: built, mediaFiles: media.map(\.mediaFile),
+        let validatedMedia = try media.map { try $0.validatedMediaFile() }
+        return DiscProject(title: title, layers: built, mediaFiles: validatedMedia,
                            mediaPosition: mediaPosition, views: views, lightElevationDeg: lightElevationDeg,
                            lightAzimuthDeg: lightAzimuthDeg,
                            discSpan: DiscSpan(storageKey: discSpan) ?? DiscProject().discSpan,
@@ -1146,7 +1154,25 @@ private struct MediaRecord: Codable {
         sizeBytes = file.sizeBytes
     }
 
-    var mediaFile: MediaFile { MediaFile(id: id, url: url, discPath: discPath, sizeBytes: sizeBytes) }
+    func validatedMediaFile() throws -> MediaFile {
+        guard url.isFileURL else {
+            throw ProjectStoreError.corrupt(file: ProjectStore.projectFileName, reason: "media entry must use a local file URL")
+        }
+        guard !Self.isSensitiveSystemPath(url.standardizedFileURL.path) else {
+            throw ProjectStoreError.corrupt(file: ProjectStore.projectFileName, reason: "media entry references a restricted credential or system path")
+        }
+        return MediaFile(id: id, url: url, discPath: discPath, sizeBytes: sizeBytes)
+    }
+
+    static func isSensitiveSystemPath(_ path: String) -> Bool {
+        let lower = path.lowercased()
+        let forbiddenSegments = [
+            "/.ssh/", "/.aws/", "/.gnupg/", "/.kube/", "/.config/gh/",
+            "/library/keychains/", "/library/application support/holodisc/credentials.json",
+            "/etc/passwd", "/etc/shadow", "/etc/sudoers", "/private/etc/",
+        ]
+        return forbiddenSegments.contains { lower.contains($0) }
+    }
 }
 
 private extension KeyedDecodingContainer {

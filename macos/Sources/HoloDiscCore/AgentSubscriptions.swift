@@ -214,11 +214,33 @@ public final class AgentSubscriptionStore: Sendable {
     private func saveAllUnlocked(_ map: [String: AgentSubscriptionConfig]) {
         let url = fileURLProvider()
         let dir = url.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        _ = Darwin.chmod(dir.path, mode_t(0o700))
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? enc.encode(map) {
-            try? data.write(to: url, options: .atomic)
+        guard let data = try? enc.encode(map) else { return }
+        let tmp = dir.appending(path: ".\(url.lastPathComponent).tmp.\(UUID().uuidString)")
+        let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
+        guard fd >= 0 else { return }
+        var ok = true
+        data.withUnsafeBytes { raw in
+            var remaining = raw.count
+            var offset = 0
+            while remaining > 0 {
+                let n = Darwin.write(fd, raw.baseAddress!.advanced(by: offset), remaining)
+                if n <= 0 { ok = false; break }
+                offset += n
+                remaining -= n
+            }
+        }
+        _ = fchmod(fd, mode_t(0o600))
+        _ = close(fd)
+        if ok {
+            if Darwin.rename(tmp.path, url.path) != 0 {
+                try? FileManager.default.removeItem(at: tmp)
+            }
+        } else {
+            try? FileManager.default.removeItem(at: tmp)
         }
     }
 }
@@ -276,6 +298,33 @@ private final class ProcessOutputBox: @unchecked Sendable {
 public struct FoundationAgentProcessRunner: AgentProcessRunner {
     public init() {}
 
+    private final class RunningProcessHandle: @unchecked Sendable {
+        private let lock = NSLock()
+        private var process: Process?
+        private var cancelled = false
+
+        func attach(_ proc: Process) -> Bool {
+            lock.withLock {
+                if cancelled { return false }
+                process = proc
+                return true
+            }
+        }
+
+        func cancel() {
+            let proc: Process? = lock.withLock {
+                cancelled = true
+                return process
+            }
+            if let proc, proc.isRunning {
+                proc.terminate()
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5) {
+                    if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
+                }
+            }
+        }
+    }
+
     public func run(
         executablePath: String,
         arguments: [String],
@@ -284,69 +333,79 @@ public struct FoundationAgentProcessRunner: AgentProcessRunner {
         stdinText: String?,
         timeoutSeconds: Double
     ) async throws -> AgentProcessOutput {
-        try await withCheckedThrowingContinuation { continuation in
-            let queue = DispatchQueue(label: "org.holodisc.agent-cli.\(UUID().uuidString)", qos: .userInitiated)
-            queue.async {
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: executablePath)
-                proc.arguments = arguments
-                proc.environment = environment
-                if let workingDirectory { proc.currentDirectoryURL = workingDirectory }
+        let handle = RunningProcessHandle()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let queue = DispatchQueue(label: "org.holodisc.agent-cli.\(UUID().uuidString)", qos: .userInitiated)
+                queue.async {
+                    let proc = Process()
+                    proc.executableURL = URL(fileURLWithPath: executablePath)
+                    proc.arguments = arguments
+                    proc.environment = environment
+                    if let workingDirectory { proc.currentDirectoryURL = workingDirectory }
 
-                let outPipe = Pipe()
-                let errPipe = Pipe()
-                let inPipe = Pipe()
-                proc.standardOutput = outPipe
-                proc.standardError = errPipe
-                proc.standardInput = inPipe
+                    let outPipe = Pipe()
+                    let errPipe = Pipe()
+                    let inPipe = Pipe()
+                    proc.standardOutput = outPipe
+                    proc.standardError = errPipe
+                    proc.standardInput = inPipe
 
-                let box = ProcessOutputBox()
-                let readGroup = DispatchGroup()
+                    guard handle.attach(proc) else {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
 
-                do {
-                    try proc.run()
-                } catch {
-                    continuation.resume(throwing: error)
-                    return
-                }
+                    let box = ProcessOutputBox()
+                    let readGroup = DispatchGroup()
 
-                if let stdinText, let data = stdinText.data(using: .utf8) {
-                    try? inPipe.fileHandleForWriting.write(contentsOf: data)
-                }
-                try? inPipe.fileHandleForWriting.close()
+                    do {
+                        try proc.run()
+                    } catch {
+                        continuation.resume(throwing: error)
+                        return
+                    }
 
-                readGroup.enter()
-                DispatchQueue.global(qos: .userInitiated).async {
-                    box.setStdout(outPipe.fileHandleForReading.readDataToEndOfFile())
-                    readGroup.leave()
-                }
+                    if let stdinText, let data = stdinText.data(using: .utf8) {
+                        try? inPipe.fileHandleForWriting.write(contentsOf: data)
+                    }
+                    try? inPipe.fileHandleForWriting.close()
 
-                readGroup.enter()
-                DispatchQueue.global(qos: .userInitiated).async {
-                    box.setStderr(errPipe.fileHandleForReading.readDataToEndOfFile())
-                    readGroup.leave()
-                }
+                    readGroup.enter()
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        box.setStdout(outPipe.fileHandleForReading.readDataToEndOfFile())
+                        readGroup.leave()
+                    }
 
-                let deadline = DispatchTime.now() + max(1.0, timeoutSeconds)
-                let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
-                timer.schedule(deadline: deadline)
-                timer.setEventHandler {
-                    if proc.isRunning {
-                        box.markTimedOut()
-                        proc.terminate()
-                        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.0) {
-                            if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
+                    readGroup.enter()
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        box.setStderr(errPipe.fileHandleForReading.readDataToEndOfFile())
+                        readGroup.leave()
+                    }
+
+                    let deadline = DispatchTime.now() + max(1.0, timeoutSeconds)
+                    let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+                    timer.schedule(deadline: deadline)
+                    timer.setEventHandler {
+                        if proc.isRunning {
+                            box.markTimedOut()
+                            proc.terminate()
+                            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.0) {
+                                if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
+                            }
                         }
                     }
+                    timer.resume()
+
+                    proc.waitUntilExit()
+                    timer.cancel()
+                    readGroup.wait()
+
+                    continuation.resume(returning: box.snapshot(exitCode: proc.terminationStatus))
                 }
-                timer.resume()
-
-                proc.waitUntilExit()
-                timer.cancel()
-                readGroup.wait()
-
-                continuation.resume(returning: box.snapshot(exitCode: proc.terminationStatus))
             }
+        } onCancel: {
+            handle.cancel()
         }
     }
 }
@@ -394,10 +453,11 @@ public struct AgentSubscriptionManager: Sendable {
 
     /// Standard macOS search directories so Finder-launched `.app` bundles locate CLIs
     /// even when the user's login shell `PATH` is not inherited by LaunchServices.
+    /// Relative `PATH` segments (such as `.`) are ignored to prevent cwd binary hijacking.
     public var searchDirectories: [String] {
         var dirs: [String] = []
         if let envPath = environment["PATH"] {
-            dirs.append(contentsOf: envPath.split(separator: ":").map(String.init))
+            dirs.append(contentsOf: envPath.split(separator: ":").map(String.init).filter { $0.hasPrefix("/") })
         }
         dirs.append(contentsOf: [
             "\(homeDirectory)/.local/bin",
@@ -415,13 +475,41 @@ public struct AgentSubscriptionManager: Sendable {
         return dirs.filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 
-    /// Enriched environment passed to child CLIs so Node/Homebrew/Antigravity helpers resolve cleanly.
+    /// API-key environment variables stripped before spawning local subscription CLIs so
+    /// unrelated credentials never leak into third-party agent processes.
+    private static let strippedSecretEnvKeys: Set<String> = [
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "AI_GATEWAY_API_KEY",
+        "VERCEL_AI_GATEWAY_API_KEY",
+        "MESHY_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+    ]
+
+    /// Enriched environment passed to child CLIs so Node/Homebrew/Antigravity helpers resolve cleanly
+    /// while stripping sensitive API keys from the inherited environment.
     public var childEnvironment: [String: String] {
         var env = environment
+        for key in Self.strippedSecretEnvKeys {
+            env.removeValue(forKey: key)
+        }
         env["PATH"] = searchDirectories.joined(separator: ":")
         env["NO_COLOR"] = "1"
         env["TERM"] = "dumb"
         return env
+    }
+
+    /// Validates a user-configured CLI model override so flag-like or shell-hostile strings are rejected.
+    public static func isValidModelIdentifier(_ model: String) -> Bool {
+        guard !model.isEmpty, model.count <= 128, !model.hasPrefix("-") else { return false }
+        return model.unicodeScalars.allSatisfy { scalar in
+            let v = scalar.value
+            return (v >= 0x30 && v <= 0x39)
+                || (v >= 0x41 && v <= 0x5A)
+                || (v >= 0x61 && v <= 0x7A)
+                || v == 0x2D || v == 0x2E || v == 0x2F || v == 0x3A || v == 0x5F
+        }
     }
 
     /// Resolves the executable path for `provider` (custom override first, then standard search paths).
@@ -520,10 +608,13 @@ public struct AgentSubscriptionManager: Sendable {
         }
         let cfg = store.config(for: provider)
         let model = (modelOverride ?? cfg.modelOverride).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !model.isEmpty && !Self.isValidModelIdentifier(model) {
+            throw AgentSubscriptionError.failed(provider, "Invalid model identifier “\(model)”.")
+        }
 
         let scratchDir = FileManager.default.temporaryDirectory
             .appending(path: "holodisc-agent-\(provider.rawValue)-\(UUID().uuidString)", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: scratchDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: scratchDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: scratchDir) }
 
         var args: [String] = []
@@ -531,7 +622,7 @@ public struct AgentSubscriptionManager: Sendable {
 
         switch provider {
         case .codex:
-            args = ["exec", "--skip-git-repo-check", "--ephemeral", "--color", "never"]
+            args = ["exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--color", "never"]
             if !model.isEmpty { args += ["-m", model] }
             for img in imageURLs {
                 args += ["-i", img.path]
@@ -543,7 +634,7 @@ public struct AgentSubscriptionManager: Sendable {
             }
             let outURL = scratchDir.appending(path: "last_message.txt")
             outputFile = outURL
-            args += ["-o", outURL.path, prompt]
+            args += ["-o", outURL.path, "--", prompt]
 
         case .claude:
             args = ["--print", "--output-format", "text", "--no-session-persistence", "--permission-mode", "dontAsk"]
@@ -567,9 +658,9 @@ public struct AgentSubscriptionManager: Sendable {
 
         case .antigravity:
             let outputFormat = jsonSchema != nil ? "json" : "text"
-            args = ["--output-format", outputFormat, "--disable-slash-commands"]
+            args = ["--sandbox", "--mode", "plan", "--output-format", outputFormat, "--disable-slash-commands"]
             if !model.isEmpty { args += ["--model", model] }
-            if let effort, !effort.isEmpty { args += ["--effort", effort] }
+            if let effort, !effort.isEmpty, Self.isValidModelIdentifier(effort) { args += ["--effort", effort] }
             if let jsonSchema {
                 let schemaURL = scratchDir.appending(path: "schema.json")
                 try jsonSchema.write(to: schemaURL, atomically: true, encoding: .utf8)

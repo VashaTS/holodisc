@@ -357,12 +357,14 @@ public enum HybridISOError: Error, LocalizedError, Equatable {
     case discTooSmall(needed: Int, available: Int)
     case exceedsLayer(clusters: Int)
     case mediaShort(String)
+    case invalidMediaFile(String)
 
     public var errorDescription: String? {
         switch self {
         case .discTooSmall(let n, let a): "The disc span holds \(a) clusters but metadata + media need \(n)."
         case .exceedsLayer(let c): "\(c) clusters exceed the 25 GB single layer."
         case .mediaShort(let name): "“\(name)” changed size while streaming."
+        case .invalidMediaFile(let reason): "Invalid media file: \(reason)."
         }
     }
 }
@@ -382,6 +384,23 @@ public struct HybridISOWriter: Sendable {
     let metadata: [Int: [UInt8]]
 
     public init(project: DiscProject, field: HologramField, createdAt: Date = Date()) throws {
+        for media in project.mediaFiles {
+            guard media.url.isFileURL else {
+                throw HybridISOError.invalidMediaFile("“\(media.discPath)” must be a local file URL")
+            }
+            guard media.sizeBytes >= 0 else {
+                throw HybridISOError.invalidMediaFile("“\(media.discPath)” has a negative byte size")
+            }
+            let lowerPath = media.url.standardizedFileURL.path.lowercased()
+            let blocked = [
+                "/.ssh/", "/.aws/", "/.gnupg/", "/.kube/", "/.config/gh/",
+                "/library/keychains/", "/library/application support/holodisc/credentials.json",
+                "/etc/passwd", "/etc/shadow", "/etc/sudoers", "/private/etc/",
+            ]
+            if blocked.contains(where: { lowerPath.contains($0) }) {
+                throw HybridISOError.invalidMediaFile("“\(media.discPath)” points to a restricted credential or system file")
+            }
+        }
         self.project = project
         self.field = field
         self.createdAt = createdAt
@@ -534,13 +553,14 @@ public struct HybridISOWriter: Sendable {
     }
 
     private static func fileRecords(_ f: DirectoryTree.File, name: [UInt8], date: [UInt8]) -> [[UInt8]] {
-        let extents = DirectoryTree.extents(of: f.sizeBytes)
+        let clampedSize = max(Int64(0), f.sizeBytes)
+        let extents = DirectoryTree.extents(of: clampedSize)
         var out: [[UInt8]] = []
-        var remaining = f.sizeBytes
+        var remaining = clampedSize
         var lba = f.lba
         for e in 0..<extents {
             let size = e == extents - 1 ? remaining : HybridISOLayout.maxExtentBytes
-            out.append(dirRecord(name: name, lba: lba, size: UInt32(size), flags: e == extents - 1 ? 0 : 0x80, date: date))
+            out.append(dirRecord(name: name, lba: lba, size: UInt32(clamping: max(0, size)), flags: e == extents - 1 ? 0 : 0x80, date: date))
             remaining -= size
             lba += Int(size / 2048)
         }
@@ -1575,6 +1595,10 @@ final class ParallelClusterPipeline: @unchecked Sendable {
         let file = writer.project.mediaFiles[m.index]
         if openIndex != m.index {
             try handle?.close()
+            let attrs = try FileManager.default.attributesOfItem(atPath: file.url.path)
+            if (attrs[.type] as? FileAttributeType) != .typeRegular {
+                throw HybridISOError.invalidMediaFile("“\(file.url.lastPathComponent)” is not a regular file")
+            }
             handle = try FileHandle(forReadingFrom: file.url)
             openIndex = m.index
         }

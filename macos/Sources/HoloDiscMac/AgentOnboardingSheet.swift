@@ -96,7 +96,6 @@ struct AgentProviderRow: View {
                         .labelsHidden()
                         .controlSize(.small)
                         .frame(width: 146, alignment: .trailing)
-                        .help("Model for \(provider.displayName)")
 
                         if showReviewToggle {
                             HStack(spacing: 5) {
@@ -112,7 +111,6 @@ struct AgentProviderRow: View {
                                 .toggleStyle(.switch)
                                 .controlSize(.mini)
                             }
-                            .help("Include \(provider.displayName) in Multi-Agent Review")
                         }
 
                         if isConnectedViaOAuthOnly {
@@ -306,7 +304,7 @@ struct AgentOnboardingSheet: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(model.subscriptions.refreshing)
-                .help("Refresh agent status")
+                .accessibilityLabel("Refresh agent status")
 
                 Spacer()
 

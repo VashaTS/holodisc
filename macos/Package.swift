@@ -6,6 +6,7 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [
         .executable(name: "HoloDiscMac", targets: ["HoloDiscMac"]),
+        .executable(name: "HoloDiscLiveActivity", targets: ["HoloDiscLiveActivity"]),
         .library(name: "HoloDiscCore", targets: ["HoloDiscCore"]),
     ],
     targets: [
@@ -45,6 +46,15 @@ let package = Package(
                 .linkedFramework("AppKit"),
                 .linkedFramework("AuthenticationServices"),
                 .linkedFramework("Network"),
+                .linkedFramework("UserNotifications"),
+            ]
+        ),
+        .executableTarget(
+            name: "HoloDiscLiveActivity",
+            dependencies: ["HoloDiscCore"],
+            linkerSettings: [
+                .linkedFramework("SwiftUI"),
+                .linkedFramework("WidgetKit"),
             ]
         ),
         .testTarget(

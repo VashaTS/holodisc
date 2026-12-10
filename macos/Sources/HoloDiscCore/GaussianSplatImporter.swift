@@ -77,7 +77,15 @@ public enum GaussianSplatImporter {
         return header.faceCount == 0 && header.vertexCount > 0
     }
 
+    /// Maximum Gaussian splat file size (512 MB) and vertex count (20M) to guard against OOM/integer overflow.
+    private static let maxFileBytes = 512 * 1024 * 1024
+    private static let maxVertexCount = 20_000_000
+
     public static func load(_ url: URL, options: GaussianSplatImportOptions = GaussianSplatImportOptions()) throws -> TriangleMesh {
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           let size = attrs[.size] as? Int, size > maxFileBytes {
+            throw ModelImportError.parse("Splat file exceeds the 512 MB import limit.")
+        }
         let data = try Data(contentsOf: url)
         let ext = url.pathExtension.lowercased()
         let splats: [GaussianSplatPoint]
@@ -381,9 +389,13 @@ public enum GaussianSplatImporter {
         case .binaryLittleEndian, .binaryBigEndian:
             let le = header.format == .binaryLittleEndian
             let stride = header.vertexStride
-            let needed = header.bodyOffset + header.vertexCount * stride
-            guard data.count >= needed else {
-                throw ModelImportError.parse("Truncated binary PLY (\(data.count) < \(needed) bytes).")
+            guard header.vertexCount >= 0, header.vertexCount <= maxVertexCount, stride > 0 else {
+                throw ModelImportError.parse("PLY vertex count (\(header.vertexCount)) exceeds supported limit.")
+            }
+            let (bodyBytes, mulOverflow) = header.vertexCount.multipliedReportingOverflow(by: stride)
+            let (needed, addOverflow) = header.bodyOffset.addingReportingOverflow(bodyBytes)
+            guard !mulOverflow, !addOverflow, data.count >= needed else {
+                throw ModelImportError.parse("Truncated or invalid binary PLY size.")
             }
             data.withUnsafeBytes { raw in
                 guard let base = raw.baseAddress?.advanced(by: header.bodyOffset) else { return }

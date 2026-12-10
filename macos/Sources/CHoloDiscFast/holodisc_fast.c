@@ -454,6 +454,7 @@ void hd_design_and_scramble_cluster_neon(const hd_cluster_plan_t *plan,
     const double max_r_design = r_max - 1e-9;
     const int32_t radial_bins = plan->radial_bins;
     const int32_t angular_bins = plan->angular_bins;
+    if (radial_bins <= 0 || angular_bins <= 0 || r_max <= r_min) return;
     const double r_span_inv = (double)radial_bins / (r_max - r_min);
     const uint8_t filler = plan->filler;
 
@@ -708,9 +709,11 @@ bd_plan_stats_t hd_trellis_design_cluster(const hd_cluster_plan_t *plan,
                                           uint8_t *dst_65536) {
     bd_plan_stats_t empty_stats;
     memset(&empty_stats, 0, sizeof(empty_stats));
-    if (holo_sector_mask == 0u) return empty_stats;
+    if (holo_sector_mask == 0u || !plan) return empty_stats;
+    if (plan->radial_bins <= 0 || plan->angular_bins <= 0 || plan->r_max <= plan->r_min) return empty_stats;
 
     bd_planner_t *pl = get_thread_planner();
+    if (!pl) return empty_stats;
     uint8_t *target_buf = (holo_sector_mask == 0xFFFFFFFFu) ? dst_65536 : scratch_user_65536;
 
     const double dark_um = (plan->trellis_dark_period_um > 0.25) ? plan->trellis_dark_period_um : 0.4470;
@@ -730,6 +733,7 @@ bd_plan_stats_t hd_trellis_design_cluster(const hd_cluster_plan_t *plan,
     const double max_r_design = r_max - 1e-9;
     const int32_t radial_bins = plan->radial_bins;
     const int32_t angular_bins = plan->angular_bins;
+    if (radial_bins <= 0 || angular_bins <= 0 || r_max <= r_min) return;
     const double r_span_inv = (double)radial_bins / (r_max - r_min);
     const uint8_t filler = plan->filler;
 

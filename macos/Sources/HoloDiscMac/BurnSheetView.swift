@@ -270,7 +270,6 @@ struct BurnSheetView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.regular)
-                .help("Compatible USB Blu-ray burners, 25 GB BD-R HTL discs, and viewing lights")
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
@@ -353,7 +352,6 @@ struct BurnSheetView: View {
             }
             .controlSize(.small)
             .disabled(burning || model.isProbingDrive)
-            .help("Refresh optical drives and re-check disc")
             .accessibilityLabel("Refresh drives")
 
             if !drive.isVirtual {
@@ -366,7 +364,6 @@ struct BurnSheetView: View {
                 }
                 .controlSize(.small)
                 .disabled(burning || model.isEjecting)
-                .help("Eject Optical Disc (⌘J)")
             }
         }
     }
@@ -504,7 +501,6 @@ struct BurnSheetView: View {
                         options: BluRayMediaPreset.allCases.map { ($0, Self.mediaLabel($0)) }
                     )
                     .disabled(burning)
-                    .help("BD-R stock the spiral geometry is calibrated for — \(model.project.mediaPreset.label)")
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -659,7 +655,6 @@ struct BurnSheetView: View {
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
-                    .help("Copy command")
                     .accessibilityLabel("Copy command")
                 }
                 .padding(8)
@@ -687,7 +682,6 @@ struct BurnSheetView: View {
                     model.cancelBurn()
                 }
                 .disabled(model.burnCancelling)
-                .help("Stop the burn — a BD-R already being written cannot be reused")
             }
 
             Spacer(minLength: 8)
@@ -702,7 +696,6 @@ struct BurnSheetView: View {
                         }
                     }
                     .disabled(model.isEjecting)
-                    .help("Eject Optical Disc (⌘J)")
                 }
                 Button("Done") {
                     model.clearBurnSession()
@@ -716,7 +709,6 @@ struct BurnSheetView: View {
                     .buttonStyle(.borderedProminent)
                     .tint(Theme.accent)
                     .keyboardShortcut(.cancelAction)
-                    .help("Close this window while the burn continues in the floating queue drawer")
             } else if sessionActive {
                 // Cancelled or failed terminal state
                 Button("Back to Setup") { model.clearBurnSession() }

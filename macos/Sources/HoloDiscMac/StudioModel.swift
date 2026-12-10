@@ -46,7 +46,7 @@ enum StudioMode: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .design: "Design"
-        case .animate: "Animate"
+        case .animate: "Motion"
         case .mixtape: "Files"
         }
     }
@@ -968,7 +968,7 @@ final class StudioModel {
             }
             if next.animation.mode != .static3D {
                 next.animation.mode = .static3D
-                note = "Switched to Static 3D for binocular stereo"
+                note = "Turned Motion off for binocular 3D stereo"
             }
         }
         stereoEyePreview = .center
@@ -2187,10 +2187,20 @@ final class StudioModel {
         burnProjectTitle = snapshot.title.isEmpty ? "Untitled Disc" : snapshot.title
         burnField = field
         burnFieldVersion &+= 1
-        burnedMap = snapshot.radialMap(
+        let plannedMap = snapshot.radialMap(
             activeOuterRadiusMm: overrideProject == nil && snapshot.trimUnusedOuterMargin
                 ? cachedActiveOuterRadiusMm ?? field.activeOuterRadiusMm()
                 : nil
+        )
+        burnedMap = plannedMap
+        let speedText = speed.label
+        let initialETA = plannedMap.estimatedBurnSeconds(speed: speed, probe: driveProbe)
+        BurnLiveActivityController.shared.beginBurn(
+            projectTitle: burnProjectTitle,
+            driveName: drive.displayName,
+            isVirtual: drive.isVirtual,
+            speedLabel: speedText,
+            initialEstimatedSeconds: initialETA
         )
         isBurning = true
         burnTask = Task { [weak self] in
@@ -2209,7 +2219,10 @@ final class StudioModel {
             } else {
                 masterField = await self.ensureFullResField(burnMaster: true)
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else {
+                BurnLiveActivityController.shared.clearSession()
+                return
+            }
             self.burnField = masterField
             self.burnFieldVersion &+= 1
 
@@ -2218,6 +2231,7 @@ final class StudioModel {
                 writer = try HybridISOWriter(project: snapshot, field: masterField)
             } catch {
                 self.fail(error)
+                BurnLiveActivityController.shared.clearSession()
                 return
             }
             self.burnedMap = writer.plan.radialMap
@@ -2231,6 +2245,14 @@ final class StudioModel {
             for await p in stream {
                 self.burnProgress = p
                 self.burnProgressReceivedAt = Date()
+                BurnLiveActivityController.shared.updateBurn(
+                    progress: p,
+                    projectTitle: self.burnProjectTitle,
+                    driveName: drive.displayName,
+                    isVirtual: drive.isVirtual,
+                    speedLabel: speedText,
+                    isBurnSheetVisible: self.showBurnSheet
+                )
             }
             if self.burnProgress?.stage == .completed {
                 HapticManager.shared.confirmation()
@@ -2262,6 +2284,7 @@ final class StudioModel {
         burnedViewingInstruction = nil
         burnProjectTitle = ""
         burnField = nil
+        BurnLiveActivityController.shared.clearSession()
     }
 
     // MARK: Reference Photo Guide (non-burning visual tracing overlay)

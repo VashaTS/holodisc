@@ -34,7 +34,23 @@ ZIP_PATH="$DIST_DIR/$ZIP_NAME"
 
 if [ -n "${DEVELOPER_ID_APP:-}" ]; then
   echo "▸ Signing HoloDisc.app with Developer ID (Hardened Runtime + timestamp)"
-  codesign --force --deep --options runtime --timestamp \
+  EXT_BUNDLE="$APP_BUNDLE/Contents/PlugIns/HoloDiscLiveActivity.appex"
+  if [ -d "$EXT_BUNDLE" ]; then
+    cat > "$WORK_DIR/live-activity.entitlements" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.app-sandbox</key>
+  <true/>
+</dict>
+</plist>
+PLIST
+    codesign --force --options runtime --timestamp \
+      --entitlements "$WORK_DIR/live-activity.entitlements" \
+      --sign "$DEVELOPER_ID_APP" "$EXT_BUNDLE"
+  fi
+  codesign --force --options runtime --timestamp \
     --sign "$DEVELOPER_ID_APP" "$APP_BUNDLE"
   codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 else
@@ -50,10 +66,14 @@ mkdir -p "$PKG_SCRIPTS" "$PKG_RESOURCES"
 cat > "$PKG_SCRIPTS/postinstall" <<'POSTINSTALL'
 #!/bin/sh
 # Clear quarantine on freshly installed bundle and launch HoloDisc for the active desktop user.
-/usr/bin/xattr -dr com.apple.quarantine "/Applications/HoloDisc.app" 2>/dev/null || true
-CONSOLE_USER="$(/usr/bin/stat -f '%Su' /dev/console 2>/dev/null || true)"
-if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" != "loginwindow" ]; then
-  /usr/bin/sudo -u "$CONSOLE_USER" /usr/bin/open -a "/Applications/HoloDisc.app" >/dev/null 2>&1 || true
+TARGET_DIR="${2:-/Applications}"
+APP_PATH="${TARGET_DIR%/}/HoloDisc.app"
+if [ -d "$APP_PATH" ] && [ ! -L "$APP_PATH" ]; then
+  /usr/bin/xattr -d com.apple.quarantine "$APP_PATH" 2>/dev/null || true
+  CONSOLE_USER="$(/usr/bin/stat -f '%Su' /dev/console 2>/dev/null || true)"
+  if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" != "loginwindow" ]; then
+    /usr/bin/sudo -u "$CONSOLE_USER" /usr/bin/open -a "$APP_PATH" >/dev/null 2>&1 || true
+  fi
 fi
 exit 0
 POSTINSTALL

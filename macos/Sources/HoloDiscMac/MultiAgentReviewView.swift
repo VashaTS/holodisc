@@ -100,10 +100,13 @@ final class AgentSubscriptionsStudio {
     /// so the user can complete OAuth sign-in for Antigravity, Codex, or Claude in one click.
     func launchSignIn(for provider: AgentSubscriptionProvider) {
         actionNotice = nil
-        let pathPrefix = manager.searchDirectories.joined(separator: ":")
+        let escapedPathPrefix = manager.searchDirectories
+            .joined(separator: ":")
+            .replacingOccurrences(of: "'", with: "'\\''")
         let script = """
         #!/bin/zsh
-        export PATH="\(pathPrefix):$PATH"
+        rm -f -- "$0"
+        export PATH='\(escapedPathPrefix)':"$PATH"
         clear
         echo "HoloDisc — Connect \(provider.displayName) (\(provider.subscriptionLabel))"
         echo "Running: \(provider.loginCommand)"
@@ -112,9 +115,11 @@ final class AgentSubscriptionsStudio {
         echo ""
         echo "Done. Return to HoloDisc Settings and click Refresh."
         """
-        let url = FileManager.default.temporaryDirectory
-            .appending(path: "holodisc-connect-\(provider.rawValue).command")
+        let helperDir = FileManager.default.temporaryDirectory
+            .appending(path: "holodisc-signin", directoryHint: .isDirectory)
+        let url = helperDir.appending(path: "holodisc-connect-\(provider.rawValue)-\(UUID().uuidString).command")
         do {
+            try FileManager.default.createDirectory(at: helperDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             try script.write(to: url, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
             NSWorkspace.shared.open(url)
@@ -448,7 +453,6 @@ struct MultiAgentReviewView: View {
             }
             .buttonStyle(.plain)
             .disabled(subs.refreshing)
-            .help("Refresh Antigravity, Codex, and Claude subscription status")
             .accessibilityLabel("Refresh Agent Subscriptions")
 
             Button { openSettings() } label: {
@@ -459,7 +463,6 @@ struct MultiAgentReviewView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Manage Subscriptions & Connections (⌘,)")
             .accessibilityLabel("Manage Subscriptions & Connections")
 
             Button { review.clearResults() } label: {
@@ -471,7 +474,6 @@ struct MultiAgentReviewView: View {
             }
             .buttonStyle(.plain)
             .disabled(review.reviewPack == nil && review.agentStates.isEmpty && !review.isRunning)
-            .help("Clear review results")
             .accessibilityLabel("Clear review results")
         }
         .padding(.horizontal, 14)
@@ -516,7 +518,7 @@ struct MultiAgentReviewView: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .help(reviewerHelpText(kind: kind, ready: ready, subs: subs))
+                    .accessibilityHint(reviewerHelpText(kind: kind, ready: ready, subs: subs))
                 }
             }
             Text("Renders multi-angle diffraction, stereo anaglyph, and Z-depth sheets and sends them to each selected agent in parallel.")
@@ -580,7 +582,6 @@ struct MultiAgentReviewView: View {
                     .tint(Theme.accent)
                     .controlSize(.regular)
                     .disabled(count == 0 || model.project.layers.isEmpty)
-                    .help(count == 0 ? "Select at least one connected agent above" : "Render optical sheets and run pre-burn review (⇧⌘R)")
                 }
             }
         }
@@ -637,7 +638,6 @@ struct MultiAgentReviewView: View {
                 }
                 .controlSize(.small)
                 .buttonStyle(.bordered)
-                .help("Send the council's blocker fixes to AI Disc Designer as one undoable edit")
             }
         }
         .padding(12)
@@ -704,7 +704,7 @@ struct MultiAgentReviewView: View {
             .studioGroupSurface(cornerRadius: 9)
         }
         .buttonStyle(.plain)
-        .help("Click to inspect full-resolution \(title)")
+        .accessibilityLabel("Inspect full-resolution \(title)")
     }
 
     // MARK: Per-Agent Cards

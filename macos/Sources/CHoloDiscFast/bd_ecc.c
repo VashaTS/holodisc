@@ -497,6 +497,7 @@ static void bridge_lut_init(void) {
     const int tail_len = BD_TAIL_FRAMES * BD_FRAME_BYTES;
 
     int *tail_idx = (int *)malloc((size_t)tail_len * sizeof(int));
+    if (!tail_idx) abort();
     uint8_t sec[BD_SECTOR_BYTES];
     uint8_t col[BD_LDC_K];
     uint8_t par[32];
@@ -570,6 +571,7 @@ static void bridge_lut_init(void) {
         g_bridge_lut[k].nt = nt;
         g_bridge_lut[k].tail_offs = (uint16_t *)malloc((size_t)nt * sizeof(uint16_t));
         g_bridge_lut[k].tail_vals = (uint8_t *)calloc((size_t)(256 * nt), 1);
+        if (nt > 0 && (!g_bridge_lut[k].tail_offs || !g_bridge_lut[k].tail_vals)) abort();
         memcpy(g_bridge_lut[k].tail_offs, offs_tmp, (size_t)nt * sizeof(uint16_t));
         memset(g_bridge_lut[k].user_vals, 0, sizeof(g_bridge_lut[k].user_vals));
 

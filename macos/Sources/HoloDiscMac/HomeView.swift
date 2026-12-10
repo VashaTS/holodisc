@@ -21,6 +21,8 @@ struct HomeView: View {
     @State private var confirmingRemoveID: String?
     @State private var isDropTargeted = false
     @AppStorage("HoloDisc.homeViewMode.v1") private var viewMode: HomeViewMode = .grid
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Namespace private var headerGlassNamespace
 
     private static let relativeDateFormatter: RelativeDateTimeFormatter = {
         let f = RelativeDateTimeFormatter()
@@ -40,12 +42,11 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 26) {
                 headerRow
                 projectGridSection
-                homeFooterRow
             }
             .frame(maxWidth: 780, maxHeight: .infinity, alignment: .topLeading)
             .padding(.horizontal, 36)
             .padding(.top, 52)
-            .padding(.bottom, 26)
+            .padding(.bottom, 32)
 
             if isDropTargeted {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -81,43 +82,101 @@ struct HomeView: View {
 
             Spacer()
 
+            headerControls
+        }
+    }
+
+    @ViewBuilder
+    private var headerControls: some View {
+        let row = HStack(spacing: 8) {
             if !model.savedProjects.isEmpty {
-                Picker("Layout", selection: $viewMode) {
-                    ForEach(HomeViewMode.allCases) { mode in
-                        Image(systemName: mode.symbol)
-                            .accessibilityLabel(mode.label)
-                            .tag(mode)
-                    }
+                homeViewModeGlassToggle
+            }
+
+            HomeGlassActionButton(
+                title: "Get Hardware",
+                systemImage: nil,
+                prominent: false,
+                reduceTransparency: reduceTransparency
+            ) {
+                if let url = URL(string: "https://www.holodisc.app/#hardware") {
+                    NSWorkspace.shared.open(url)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .controlSize(.large)
-                .frame(width: 78)
-                .help("Switch between Grid and List view")
             }
 
-            Button {
+            HomeGlassActionButton(
+                title: "Open…",
+                systemImage: nil,
+                prominent: false,
+                reduceTransparency: reduceTransparency
+            ) {
                 model.openProject()
-            } label: {
-                Text("Open…")
-                    .font(.system(size: 13, weight: .medium))
-                    .padding(.horizontal, 6)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.large)
-            .help("Open a .holodisc project from Finder (⌘O)")
 
-            Button {
+            HomeGlassActionButton(
+                title: "New Disc",
+                systemImage: "plus",
+                prominent: true,
+                reduceTransparency: reduceTransparency
+            ) {
                 model.newProject()
-            } label: {
-                Label("New Disc", systemImage: "plus")
-                    .font(.system(size: 13, weight: .semibold))
-                    .padding(.horizontal, 4)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Theme.accent)
-            .controlSize(.large)
-            .help("Create a new holographic disc (⌘N)")
+        }
+
+        if #available(macOS 26.0, *), !reduceTransparency {
+            GlassEffectContainer(spacing: 8) {
+                row
+            }
+        } else {
+            row
+        }
+    }
+
+    @ViewBuilder
+    private var homeViewModeGlassToggle: some View {
+        let buttons = HStack(spacing: 2) {
+            ForEach(HomeViewMode.allCases) { mode in
+                let active = viewMode == mode
+                Button {
+                    withAnimation(.spring(duration: 0.24, bounce: 0.14)) {
+                        viewMode = mode
+                    }
+                    HapticManager.shared.detent()
+                } label: {
+                    Image(systemName: mode.symbol)
+                        .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+                        .foregroundStyle(active ? .primary : .secondary)
+                        .frame(width: 30, height: 26)
+                        .background {
+                            if active {
+                                if #available(macOS 26.0, *), !reduceTransparency {
+                                    Capsule()
+                                        .fill(Theme.surfaceElevated)
+                                        .glassEffect(.regular.tint(Theme.surfaceHover).interactive(), in: .capsule)
+                                        .glassEffectID("home-view-mode", in: headerGlassNamespace)
+                                } else {
+                                    Capsule()
+                                        .fill(Theme.surfaceHover)
+                                        .overlay(Capsule().strokeBorder(Theme.lineStrong, lineWidth: 0.75))
+                                }
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(mode.label)
+            }
+        }
+        .padding(3)
+
+        if #available(macOS 26.0, *), !reduceTransparency {
+            buttons
+                .glassEffect(.regular, in: .capsule)
+                .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 0.75))
+        } else {
+            buttons
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 0.75))
         }
     }
 
@@ -167,52 +226,6 @@ struct HomeView: View {
                 }
             }
             .scrollIndicators(.automatic)
-        }
-    }
-
-    private var homeFooterRow: some View {
-        HStack {
-            Button {
-                if let url = URL(string: "https://www.holodisc.app/#hardware") {
-                    NSWorkspace.shared.open(url)
-                }
-            } label: {
-                HStack(spacing: 10) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(Theme.accent.opacity(0.14))
-                        Image(systemName: "opticaldisc")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Theme.accent)
-                    }
-                    .frame(width: 28, height: 28)
-
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Hardware Guide")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(.primary)
-                        Text("Compatible USB BD-R burners, blank discs & viewing lights")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Image(systemName: "arrow.up.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.leading, 4)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Theme.line, lineWidth: 0.75)
-                )
-            }
-            .buttonStyle(.plain)
-            .help("Open https://www.holodisc.app/#hardware")
-
-            Spacer()
         }
     }
 
@@ -327,7 +340,7 @@ struct HomeView: View {
                 .fixedSize()
                 .opacity(isHovered ? 1 : 0)
                 .allowsHitTesting(isHovered)
-                .help("More actions")
+                .accessibilityLabel("More actions")
             }
         }
         .padding(.horizontal, 10)
@@ -367,7 +380,6 @@ struct HomeView: View {
                 DestructiveMenuLabel("Remove")
             }
         }
-        .help(entry.url.path)
     }
 
     private func savedCard(_ entry: SavedProjectSummary) -> some View {
@@ -441,7 +453,7 @@ struct HomeView: View {
                     .padding(8)
                     .opacity(isHovered ? 1 : 0)
                     .allowsHitTesting(isHovered)
-                    .help("More actions")
+                    .accessibilityLabel("More actions")
                 }
             }
 
@@ -535,7 +547,6 @@ struct HomeView: View {
                 DestructiveMenuLabel("Remove")
             }
         }
-        .help(entry.url.path)
     }
 
     private func handleDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
@@ -562,5 +573,74 @@ struct HomeView: View {
             }
         }
         return accepted
+    }
+}
+
+/// Capsule button styled in native macOS 26+ Liquid Glass (tinted for primary CTA)
+/// with crisp translucent material fallbacks on macOS 14–15 and Reduce Transparency.
+private struct HomeGlassActionButton: View {
+    let title: String
+    let systemImage: String?
+    let prominent: Bool
+    let reduceTransparency: Bool
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button {
+            HapticManager.shared.detent()
+            action()
+        } label: {
+            glassBody
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+    }
+
+    @ViewBuilder
+    private var glassBody: some View {
+        let label = HStack(spacing: 5) {
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .font(.system(size: 12, weight: .semibold))
+            }
+            Text(title)
+                .font(.system(size: 13, weight: prominent ? .semibold : .medium))
+        }
+        .foregroundStyle(prominent ? Color.white : Color.primary)
+        .padding(.horizontal, prominent ? 14 : 12)
+        .frame(height: 32)
+        .contentShape(Capsule())
+
+        if reduceTransparency {
+            if prominent {
+                label
+                    .background(Theme.accent.opacity(hovered ? 0.96 : 0.88), in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.75))
+            } else {
+                label
+                    .background(hovered ? Theme.surfaceHover : Theme.panel, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Theme.lineStrong, lineWidth: 0.75))
+            }
+        } else if #available(macOS 26.0, *) {
+            if prominent {
+                label
+                    .glassEffect(.regular.tint(Theme.accent.opacity(hovered ? 0.84 : 0.70)).interactive(), in: .capsule)
+            } else {
+                label
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 0.75))
+            }
+        } else {
+            if prominent {
+                label
+                    .background(Theme.accent.opacity(hovered ? 0.96 : 0.88), in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75))
+            } else {
+                label
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 0.75))
+            }
+        }
     }
 }

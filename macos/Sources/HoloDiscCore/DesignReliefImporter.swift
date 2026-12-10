@@ -175,7 +175,7 @@ public enum DesignReliefImporter {
 
     /// Height field sampled on a (gw+1)×(gh+1) vertex grid, values 0…1.
     public static func heightField(_ bitmap: DesignBitmap, settings: ReliefSettings) -> (gw: Int, gh: Int, h: [Float]) {
-        let res = max(8, settings.resolution)
+        let res = min(1024, max(8, settings.resolution))
         let aspect = Double(bitmap.width) / Double(max(bitmap.height, 1))
         let gw = aspect >= 1 ? res : max(2, Int((Double(res) * aspect).rounded()))
         let gh = aspect >= 1 ? max(2, Int((Double(res) / aspect).rounded())) : res

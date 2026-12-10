@@ -204,11 +204,25 @@ public struct MeshyClient: Sendable {
     public var apiKey: @Sendable () async throws -> String
     public var pollInterval: Duration
 
-    public init(session: URLSession = .shared, pollInterval: Duration = .seconds(2),
+    public init(session: URLSession = ImageGenClient.secureSession, pollInterval: Duration = .seconds(2),
                 apiKey: @escaping @Sendable () async throws -> String = { try MeshyCredentialStore.shared.key() }) {
         self.session = session
         self.pollInterval = pollInterval
         self.apiKey = apiKey
+    }
+
+    public static func isValidTaskID(_ id: String) -> Bool {
+        guard !id.isEmpty, id.count <= 128 else { return false }
+        return id.unicodeScalars.allSatisfy { s in
+            let v = s.value
+            return (v >= 0x30 && v <= 0x39) || (v >= 0x41 && v <= 0x5A)
+                || (v >= 0x61 && v <= 0x7A) || v == 0x2D || v == 0x5F
+        }
+    }
+
+    static func redactSecret(_ text: String, secret: String?) -> String {
+        guard let secret, secret.count >= 8 else { return text }
+        return text.replacingOccurrences(of: secret, with: "[redacted]")
     }
 
     public static var cacheDirectory: URL { HoloDiscPaths.meshyCache }
@@ -231,14 +245,18 @@ public struct MeshyClient: Sendable {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            throw MeshyError.http(status, (json?["message"] as? String) ?? "")
+            let rawMsg = (json?["message"] as? String) ?? ""
+            let bearer = request.value(forHTTPHeaderField: "Authorization")?
+                .replacingOccurrences(of: "Bearer ", with: "")
+            throw MeshyError.http(status, Self.redactSecret(rawMsg, secret: bearer))
         }
         return data
     }
 
     private func create(_ kind: MeshyTaskKind, body: some Encodable) async throws -> String {
         let data = try await send(request(kind.path, method: "POST", body: JSONEncoder().encode(body)))
-        guard let id = try? JSONDecoder().decode(MeshyCreated.self, from: data).result, !id.isEmpty else {
+        guard let id = try? JSONDecoder().decode(MeshyCreated.self, from: data).result,
+              Self.isValidTaskID(id) else {
             throw MeshyError.badResponse
         }
         return id
@@ -253,6 +271,7 @@ public struct MeshyClient: Sendable {
     }
 
     public func task(_ kind: MeshyTaskKind, id: String) async throws -> MeshyTask {
+        guard Self.isValidTaskID(id) else { throw MeshyError.badResponse }
         let data = try await send(request("\(kind.path)/\(id)"))
         do { return try JSONDecoder().decode(MeshyTask.self, from: data) } catch { throw MeshyError.badResponse }
     }
@@ -281,10 +300,13 @@ public struct MeshyClient: Sendable {
 
     /// Download the preferred model (OBJ → USDZ) into the cache directory.
     public func downloadModel(_ task: MeshyTask, into directory: URL = MeshyClient.cacheDirectory) async throws -> URL {
-        guard let (format, url) = task.preferredModel else { throw MeshyError.noModel }
+        guard let (format, url) = task.preferredModel,
+              url.scheme?.lowercased() == "https" else { throw MeshyError.noModel }
         let (data, response) = try await session.data(from: url)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(status), !data.isEmpty else { throw MeshyError.http(status, "model download") }
+        guard (200..<300).contains(status), !data.isEmpty, data.count <= 256 * 1024 * 1024 else {
+            throw MeshyError.http(status, "model download")
+        }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let safe = task.id.filter { $0.isLetter || $0.isNumber || $0 == "-" }
         let file = directory.appending(path: "meshy-\(safe.isEmpty ? "model" : safe).\(format)")

@@ -193,7 +193,6 @@ struct DepthHologramSheet: View {
                 .buttonStyle(.plain)
                 .disabled(studio.isWorking)
                 .padding(.trailing, 8)
-                .help("Remove photo")
                 .accessibilityLabel("Remove photo")
             }
         }
@@ -240,7 +239,6 @@ struct DepthHologramSheet: View {
             .labelsHidden()
             .frame(width: 176)
             .disabled(studio.isWorking)
-            .help("Isolated subject relief or hole-aware full-disc mandala")
 
             Spacer()
 
@@ -282,7 +280,6 @@ struct DepthHologramSheet: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityValue(showOptions ? "Expanded" : "Collapsed")
-                .help("Image model and framing backdrop")
             }
         }
     }

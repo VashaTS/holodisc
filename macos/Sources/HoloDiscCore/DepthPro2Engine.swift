@@ -209,13 +209,19 @@ public actor DepthPro2Engine {
 
     public nonisolated let modelsDirectory: URL
     private let session: URLSession
+    private let verifyExpectedFileSizes: Bool
     private var flights: [DepthPro2Variant: Flight] = [:]
     private var loaded: LoadedModel?
     public private(set) var lastInference: DepthPro2InferenceReport?
 
-    public init(modelsDirectory: URL = HoloDiscPaths.depthModels, session: URLSession = .shared) {
+    public init(modelsDirectory: URL = HoloDiscPaths.depthModels,
+                session: URLSession = .shared,
+                verifyExpectedFileSizes: Bool? = nil) {
         self.modelsDirectory = modelsDirectory
         self.session = session
+        // Production `.shared` always enforces exact published Hugging Face byte counts;
+        // custom mock sessions in unit tests may opt in explicitly.
+        self.verifyExpectedFileSizes = verifyExpectedFileSizes ?? (session === URLSession.shared)
     }
 
     /// `<modelsDirectory>/<packageName>`: the downloaded package, until it is compiled.
@@ -388,11 +394,21 @@ public actor DepthPro2Engine {
             progress.report(0)
             for (index, file) in variant.remoteFiles.enumerated() {
                 try Task.checkCancellation()
+                guard file.url.scheme?.lowercased() == "https",
+                      file.url.host?.lowercased() == "huggingface.co" else {
+                    throw DepthPro2Error.download("Refused non-Hugging Face model URL.")
+                }
                 let destination = staged.appending(path: file.path)
                 try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
                 let soFar = tally
                 let bytes = try await Self.transfer(file.url, to: destination, session: session) { received, expected in
                     progress.report(soFar.fraction(index: index, received: received, expected: expected))
+                }
+                if verifyExpectedFileSizes, index < variant.fileBytes.count {
+                    let expected = variant.fileBytes[index]
+                    guard bytes == expected else {
+                        throw DepthPro2Error.download("\(file.path) failed integrity size check (\(bytes) vs \(expected) bytes). Try again.")
+                    }
                 }
                 tally.complete(index, bytes: bytes)
                 progress.report(tally.fraction)

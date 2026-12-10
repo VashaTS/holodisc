@@ -158,9 +158,11 @@ final class GoogleFontLibrary {
             do {
                 var req = URLRequest(url: url)
                 req.timeoutInterval = 12
-                req.setValue("HoloDisc/2.0", forHTTPHeaderField: "User-Agent")
+                req.setValue("HoloDisc/1.0", forHTTPHeaderField: "User-Agent")
                 let (rawData, response) = try await URLSession.shared.data(for: req)
-                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                guard let http = response as? HTTPURLResponse,
+                      (200..<300).contains(http.statusCode),
+                      rawData.count <= 16 * 1024 * 1024 else {
                     throw URLError(.badServerResponse)
                 }
                 let parsed = try Self.parseMetadataCatalog(rawData)
@@ -212,12 +214,17 @@ final class GoogleFontLibrary {
 
                 var registeredCount = 0
                 for (index, remoteURL) in ttfURLs.enumerated() {
+                    guard Self.isAllowedFontDownloadURL(remoteURL) else { continue }
                     var req = URLRequest(url: remoteURL)
                     req.timeoutInterval = 15
                     let (fontData, resp) = try await URLSession.shared.data(for: req)
-                    guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode), !fontData.isEmpty
+                    guard let http = resp as? HTTPURLResponse,
+                          (200..<300).contains(http.statusCode),
+                          !fontData.isEmpty,
+                          fontData.count <= 16 * 1024 * 1024
                     else { continue }
-                    let ext = remoteURL.pathExtension.isEmpty ? "ttf" : remoteURL.pathExtension
+                    let rawExt = remoteURL.pathExtension.lowercased()
+                    let ext = (rawExt == "otf") ? "otf" : "ttf"
                     let localFile = folder.appending(path: "weight-\(index).\(ext)")
                     try fontData.write(to: localFile, options: .atomic)
                     CTFontManagerRegisterFontsForURL(localFile as CFURL, .process, nil)
@@ -288,28 +295,43 @@ final class GoogleFontLibrary {
         var chosen = desired.filter { availableWeights.contains($0) }.prefix(3).sorted()
         if chosen.isEmpty { chosen = [availableWeights.first ?? 400] }
 
-        let encodedFamily = family.replacingOccurrences(of: " ", with: "+")
-            .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? family
         let weightSpec = chosen.map(String.init).joined(separator: ";")
-        let cssURLStrings = [
-            "https://fonts.googleapis.com/css2?family=\(encodedFamily):wght@\(weightSpec)",
-            "https://fonts.googleapis.com/css2?family=\(encodedFamily)",
+        let familyQueries = [
+            "\(family):wght@\(weightSpec)",
+            family,
         ]
 
-        for cssURLString in cssURLStrings {
-            guard let cssURL = URL(string: cssURLString) else { continue }
+        for familyQuery in familyQueries {
+            var comps = URLComponents()
+            comps.scheme = "https"
+            comps.host = "fonts.googleapis.com"
+            comps.path = "/css2"
+            comps.queryItems = [URLQueryItem(name: "family", value: familyQuery)]
+            guard let cssURL = comps.url else { continue }
             var req = URLRequest(url: cssURL)
             req.timeoutInterval = 12
             // Non-WOFF2 user agent instructs Google Fonts CSS2 to serve direct `.ttf` URLs.
-            req.setValue("HoloDisc/2.0", forHTTPHeaderField: "User-Agent")
+            req.setValue("HoloDisc/1.0", forHTTPHeaderField: "User-Agent")
             guard let (data, resp) = try? await URLSession.shared.data(for: req),
-                  let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  let http = resp as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  data.count <= 2 * 1024 * 1024,
                   let css = String(data: data, encoding: .utf8) else { continue }
 
             let urls = extractFontURLs(fromCSS: css)
             if !urls.isEmpty { return urls }
         }
         return []
+    }
+
+    private nonisolated static func isAllowedFontDownloadURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(),
+              host == "fonts.gstatic.com" else {
+            return false
+        }
+        let ext = url.pathExtension.lowercased()
+        return ext.isEmpty || ext == "ttf" || ext == "otf"
     }
 
     private nonisolated static func extractFontURLs(fromCSS css: String) -> [URL] {
@@ -321,7 +343,9 @@ final class GoogleFontLibrary {
         for match in matches where match.numberOfRanges >= 2 {
             let raw = ns.substring(with: match.range(at: 1))
                 .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-            if seen.insert(raw).inserted, let url = URL(string: raw) {
+            if seen.insert(raw).inserted,
+               let url = URL(string: raw),
+               isAllowedFontDownloadURL(url) {
                 result.append(url)
             }
         }
@@ -420,7 +444,6 @@ struct FontPickerPopoverButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("Choose from Recommended, Google Fonts, or macOS System Fonts")
         .popover(isPresented: $showingPopover, arrowEdge: .leading) {
             FontPickerPopoverContent(
                 selection: $selection,
@@ -504,7 +527,7 @@ private struct FontPickerPopoverContent: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .help("Clear search")
+                    .accessibilityLabel("Clear search")
                 }
             }
             .padding(.horizontal, 9)

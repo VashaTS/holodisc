@@ -14,8 +14,8 @@ public enum DiscAnimationMode: String, Sendable, Codable, CaseIterable, Identifi
     public var id: String { rawValue }
     public var label: String {
         switch self {
-        case .static3D: "3D Depth"
-        case .tiltFlipbook: "Tilt Animation"
+        case .static3D: "Off"
+        case .tiltFlipbook: "Tilt"
         case .turntable: "Spin 360°"
         }
     }

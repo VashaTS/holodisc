@@ -123,7 +123,8 @@ public enum ModelImporter {
             let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
             guard let head = parts.first else { continue }
             if head == "v" {
-                guard parts.count >= 4, let x = Float(parts[1]), let y = Float(parts[2]), let z = Float(parts[3]) else {
+                guard parts.count >= 4, let x = Float(parts[1]), let y = Float(parts[2]), let z = Float(parts[3]),
+                      x.isFinite, y.isFinite, z.isFinite else {
                     throw ModelImportError.parse("Invalid OBJ vertex: \(raw)")
                 }
                 verts.append(SIMD3(x, y, z))
@@ -150,7 +151,9 @@ public enum ModelImporter {
         let bytes = [UInt8](data)
         if bytes.count >= 84 {
             let n = Int(UInt32(bytes[80]) | UInt32(bytes[81]) << 8 | UInt32(bytes[82]) << 16 | UInt32(bytes[83]) << 24)
-            if 84 + n * 50 == bytes.count {
+            let (facetBytes, mulOF) = n.multipliedReportingOverflow(by: 50)
+            let (totalBytes, addOF) = facetBytes.addingReportingOverflow(84)
+            if !mulOF, !addOF, n <= 10_000_000, totalBytes == bytes.count {
                 var positions: [SIMD3<Float>] = []
                 positions.reserveCapacity(n * 3)
                 func float(_ o: Int) -> Float {
@@ -161,7 +164,11 @@ public enum ModelImporter {
                     let o = 84 + t * 50 + 12
                     for v in 0..<3 {
                         let b = o + v * 12
-                        positions.append(SIMD3(float(b), float(b + 4), float(b + 8)))
+                        let x = float(b), y = float(b + 4), z = float(b + 8)
+                        guard x.isFinite, y.isFinite, z.isFinite else {
+                            throw ModelImportError.parse("STL contains non-finite vertex coordinates")
+                        }
+                        positions.append(SIMD3(x, y, z))
                     }
                 }
                 guard !positions.isEmpty else { throw ModelImportError.parse("STL has no facets") }
@@ -175,7 +182,7 @@ public enum ModelImporter {
         for raw in text.split(whereSeparator: \.isNewline) {
             let parts = raw.split(whereSeparator: { $0 == " " || $0 == "\t" })
             if parts.count >= 4, parts[0] == "vertex", let x = Float(parts[1]), let y = Float(parts[2]),
-               let z = Float(parts[3]) {
+               let z = Float(parts[3]), x.isFinite, y.isFinite, z.isFinite {
                 positions.append(SIMD3(x, y, z))
             }
         }

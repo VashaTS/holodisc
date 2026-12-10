@@ -18,7 +18,7 @@ enum Theme {
     static let canvas = Color(hex: 0x06070A)
     static let homeCanvas = adaptive(
         light: NSColor.windowBackgroundColor,
-        dark: NSColor(srgbRed: 6 / 255, green: 7 / 255, blue: 10 / 255, alpha: 1)
+        dark: NSColor(srgbRed: 24 / 255, green: 26 / 255, blue: 32 / 255, alpha: 1)
     )
     static let stageGlow = Color(hex: 0x161E2C)
     static let surfaceElevated = adaptive(
@@ -325,8 +325,7 @@ extension View {
 
 // MARK: - Native Inspector & Sheet Building Blocks
 
-/// Compact `?` help icon that shows a short plain-English explanation on hover (native macOS
-/// tooltip) and also opens an immediate popover when clicked.
+/// Compact `?` help icon that opens a plain-English explanation popover when clicked.
 struct HelpInfoIcon: View {
     let text: String
     @State private var hovered = false
@@ -348,7 +347,6 @@ struct HelpInfoIcon: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .help(text)
         .accessibilityLabel("Help")
         .accessibilityHint(text)
         .popover(isPresented: $showingPopover, arrowEdge: .top) {
@@ -356,7 +354,7 @@ struct HelpInfoIcon: View {
                 .font(Theme.caption)
                 .foregroundStyle(.primary)
                 .multilineTextAlignment(.leading)
-                .frame(width: 216, alignment: .leading)
+                .frame(width: 232, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
@@ -387,7 +385,6 @@ struct InspectorResetButton: View {
         }
         .buttonStyle(.plain)
         .onHover { buttonHovered = $0 }
-        .help(help)
         .accessibilityLabel(help)
         .opacity(visible ? 1 : 0)
         .allowsHitTesting(visible)
@@ -866,7 +863,6 @@ struct SegmentedRow<Value: Hashable>: NSViewRepresentable {
     let title: String
     @Binding var selection: Value
     let options: [(value: Value, label: String)]
-    var tooltips: [String?] = []
     var equalWidth: Bool = false
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -882,7 +878,6 @@ struct SegmentedRow<Value: Hashable>: NSViewRepresentable {
         control.setContentHuggingPriority(.defaultLow, for: .horizontal)
         control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         control.setAccessibilityLabel(title)
-        applyTooltips(to: control)
         return control
     }
 
@@ -890,23 +885,11 @@ struct SegmentedRow<Value: Hashable>: NSViewRepresentable {
         context.coordinator.parent = self
         if control.segmentCount != options.count { control.segmentCount = options.count }
         control.segmentDistribution = (equalWidth || options.count <= 2) ? .fillEqually : .fillProportionally
-        control.segmentDistribution = (equalWidth || options.count <= 2) ? .fillEqually : .fillProportionally
         for (index, option) in options.enumerated() where control.label(forSegment: index) != option.label {
             control.setLabel(option.label, forSegment: index)
         }
-        applyTooltips(to: control)
         control.selectedSegment = options.firstIndex { $0.value == selection } ?? -1
         control.isEnabled = context.environment.isEnabled
-    }
-
-    private func applyTooltips(to control: NSSegmentedControl) {
-        guard !tooltips.isEmpty else { return }
-        for index in 0..<options.count {
-            let tip = index < tooltips.count ? tooltips[index] : nil
-            if control.toolTip(forSegment: index) != tip {
-                control.setToolTip(tip, forSegment: index)
-            }
-        }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSSegmentedControl, context: Context) -> CGSize? {

@@ -192,7 +192,6 @@ struct ZoetropeDecalSheetView: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .frame(maxWidth: 320)
-                    .help(previewMode.helpText)
 
                     Spacer()
 
@@ -335,7 +334,7 @@ struct ZoetropeDecalSheetView: View {
             .tint(isPlaying ? Theme.panelRaised : Theme.accent)
             .controlSize(.small)
             .disabled(previewMode == .staticGuides)
-            .help(isPlaying ? "Pause spin" : "Play spin")
+            .accessibilityLabel(isPlaying ? "Pause spin" : "Play spin")
 
             Button {
                 config.spinDirection = config.spinDirection.toggled
@@ -345,7 +344,7 @@ struct ZoetropeDecalSheetView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-            .help("Flip spin direction CW ↔ CCW")
+            .accessibilityLabel("Flip spin direction")
 
             Toggle(isOn: $showOverlays) {
                 Label("Guides", systemImage: "viewfinder")
@@ -354,7 +353,6 @@ struct ZoetropeDecalSheetView: View {
             .toggleStyle(.button)
             .tint(Theme.accent)
             .controlSize(.small)
-            .help("Toggle viewing gate reticle and frame numbers")
 
             Spacer(minLength: 6)
 
@@ -487,7 +485,6 @@ struct ZoetropeDecalSheetView: View {
                             )
                     }
                     .buttonStyle(.plain)
-                    .help("\(preset.label) RPM · \(preset.detail)")
                 }
             }
 
@@ -787,7 +784,6 @@ struct ZoetropeDecalSheetView: View {
                 Label("Export PNG…", systemImage: "photo")
             }
             .disabled(isExporting)
-            .help("Export 2835×2835 px (600 DPI) transparent direct-to-disc PNG for Canon/Epson CD/BD trays")
 
             Button {
                 exportPDF()
@@ -795,7 +791,6 @@ struct ZoetropeDecalSheetView: View {
                 Label("Export PDF…", systemImage: "doc.richtext")
             }
             .disabled(isExporting)
-            .help("Export exact 1:1 physical-scale vector PDF with cut guides & 50 mm verification ruler")
 
             Button {
                 printDecalSheet()
@@ -806,7 +801,6 @@ struct ZoetropeDecalSheetView: View {
             .tint(Theme.accent)
             .disabled(isExporting)
             .keyboardShortcut(.defaultAction)
-            .help("Open macOS Print dialog locked to 100% physical scale")
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)

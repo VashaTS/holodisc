@@ -224,6 +224,7 @@ struct AppIconPickerSection: View {
     @Bindable var manager: AppIconManager = .shared
     @Bindable var appearance: AppearanceManager = .shared
     @Bindable var haptics: HapticManager = .shared
+    @Bindable var burnMonitor: BurnLiveActivityController = .shared
 
     var body: some View {
         Section("Theme") {
@@ -266,6 +267,17 @@ struct AppIconPickerSection: View {
             Text("Interaction")
         } footer: {
             Text("Subtle Force Touch feedback when snapping to guides, switching modes, or completing a burn.")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .multilineTextAlignment(.leading)
+        }
+
+        Section {
+            Toggle("Live Burn Activity", isOn: $burnMonitor.liveActivityEnabled)
+            Toggle("Burn Completion Notifications", isOn: $burnMonitor.notificationsEnabled)
+        } header: {
+            Text("Burn Status & Notifications")
+        } footer: {
+            Text("Shows live burn duration, remaining ETA, and progress in macOS Live Activities, the menu bar, and the Dock, and sends a native macOS notification when a burn finishes or fails.")
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .multilineTextAlignment(.leading)
         }
@@ -326,6 +338,6 @@ private struct AppIconOptionTile: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .help("Use \(icon.label) as the HoloDisc app icon")
+        .accessibilityLabel("Use \(icon.label) as the HoloDisc app icon")
     }
 }

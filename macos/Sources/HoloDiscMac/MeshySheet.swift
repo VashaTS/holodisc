@@ -90,12 +90,16 @@ struct MeshySheet: View {
                 .font(Theme.label)
         }
 
-        FieldGroup("Mesh Topology") {
+        FieldGroup(
+            "Mesh Topology",
+            help: MeshyModelType.allCases
+                .map { "\($0.label): \($0.tooltip)." }
+                .joined(separator: "\n\n")
+        ) {
             SegmentedRow(
                 title: "Topology",
                 selection: Bindable(meshy).modelType,
-                options: MeshyModelType.allCases.map { ($0, $0.label) },
-                tooltips: MeshyModelType.allCases.map(\.tooltip)
+                options: MeshyModelType.allCases.map { ($0, $0.label) }
             )
         }
 
@@ -115,6 +119,14 @@ struct MeshySheet: View {
             if meshy.mode != .saved {
                 if let file = meshy.modelFile, !meshy.isWorking {
                     Button {
+                        meshy.generate { _ in }
+                    } label: {
+                        Label("Regenerate", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(!canGenerate)
+
+                    Button {
                         model.importModel(file)
                         dismiss()
                     } label: {
@@ -122,16 +134,18 @@ struct MeshySheet: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Theme.accent)
+                    .keyboardShortcut(.defaultAction)
+                } else {
+                    Button {
+                        meshy.generate { _ in }
+                    } label: {
+                        Label("Generate", systemImage: "wand.and.stars")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Theme.accent)
+                    .disabled(meshy.isWorking || !canGenerate)
+                    .keyboardShortcut(.defaultAction)
                 }
-                Button {
-                    meshy.generate { _ in }
-                } label: {
-                    Label("Generate", systemImage: "wand.and.stars")
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(meshy.modelFile == nil ? Theme.accent : Theme.surfaceElevated)
-                .disabled(meshy.isWorking || !canGenerate)
-                .keyboardShortcut(.defaultAction)
             }
         }
     }
@@ -196,7 +210,6 @@ struct MeshySheet: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(meshy.isWorking)
-                .help("Remove image")
                 .accessibilityLabel("Remove image")
             }
         }

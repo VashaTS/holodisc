@@ -145,7 +145,6 @@ struct SavedAssetsList: View {
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .help(title)
                     Text(detail)
                         .font(Theme.caption)
                         .foregroundStyle(.secondary)
@@ -163,13 +162,11 @@ struct SavedAssetsList: View {
                         .controlSize(.small)
                         .fixedSize()
                         .disabled(model.isGenerating)
-                        .help(model.isGenerating ? "Available once the current generation finishes" : "Re-tune depth relief")
                 }
                 Button { NSWorkspace.shared.activateFileViewerSelecting([reveal]) } label: {
                     Image(systemName: "folder")
                 }
                 .controlSize(.small)
-                .help("Reveal in Finder")
                 .accessibilityLabel("Reveal in Finder")
                 addButton(id: id, add: add)
             }

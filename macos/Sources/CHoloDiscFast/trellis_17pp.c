@@ -1822,6 +1822,10 @@ bd_planner_t *bd_planner_create(const bd_lock_params_t *lp_in, int use_shared_me
     pl->step_cap = 16384;
     pl->step_b = (int *)malloc(pl->step_cap * sizeof(int));
     pl->step_off = (uint32_t *)malloc(pl->step_cap * sizeof(uint32_t));
+    if (!pl->arena || !pl->super_arena || !pl->step_b || !pl->step_off) {
+        bd_planner_destroy(pl);
+        return NULL;
+    }
     return pl;
 }
 
@@ -2219,17 +2223,30 @@ static void get_super_trans(bd_planner_t *pl,
 
 static void ensure_arena(bd_planner_t *pl, size_t need_arena, size_t need_super, size_t need_steps) {
     if (need_arena > pl->arena_cap) {
-        while (pl->arena_cap < need_arena) pl->arena_cap *= 2;
-        pl->arena = (dp_node_t *)realloc(pl->arena, pl->arena_cap * sizeof(dp_node_t));
+        size_t next_cap = pl->arena_cap;
+        while (next_cap < need_arena) next_cap *= 2;
+        dp_node_t *next = (dp_node_t *)realloc(pl->arena, next_cap * sizeof(dp_node_t));
+        if (!next) abort();
+        pl->arena = next;
+        pl->arena_cap = next_cap;
     }
     if (need_super > pl->super_cap) {
-        while (pl->super_cap < need_super) pl->super_cap *= 2;
-        pl->super_arena = (super_step_t *)realloc(pl->super_arena, pl->super_cap * sizeof(super_step_t));
+        size_t next_cap = pl->super_cap;
+        while (next_cap < need_super) next_cap *= 2;
+        super_step_t *next = (super_step_t *)realloc(pl->super_arena, next_cap * sizeof(super_step_t));
+        if (!next) abort();
+        pl->super_arena = next;
+        pl->super_cap = next_cap;
     }
     if (need_steps > pl->step_cap) {
-        while (pl->step_cap < need_steps) pl->step_cap *= 2;
-        pl->step_b = (int *)realloc(pl->step_b, pl->step_cap * sizeof(int));
-        pl->step_off = (uint32_t *)realloc(pl->step_off, pl->step_cap * sizeof(uint32_t));
+        size_t next_cap = pl->step_cap;
+        while (next_cap < need_steps) next_cap *= 2;
+        int *next_b = (int *)realloc(pl->step_b, next_cap * sizeof(int));
+        uint32_t *next_off = (uint32_t *)realloc(pl->step_off, next_cap * sizeof(uint32_t));
+        if (!next_b || !next_off) abort();
+        pl->step_b = next_b;
+        pl->step_off = next_off;
+        pl->step_cap = next_cap;
     }
 }
 

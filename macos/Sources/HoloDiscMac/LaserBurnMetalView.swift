@@ -602,7 +602,7 @@ struct BurnQueueDrawer: View {
     private var statusTitle: String {
         let title = model.burnProjectTitle.isEmpty ? model.project.title : model.burnProjectTitle
         if isCompleted {
-            return drive.isVirtual ? "Dry-Run Complete · \(title)" : "Burn Complete · \(title)"
+            return drive.isVirtual ? "Dry-Run Done · \(title)" : "Burn Done · \(title)"
         }
         if model.burnCancelling {
             return "Cancelling · \(title)"
@@ -622,11 +622,11 @@ struct BurnQueueDrawer: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let drawerContent = VStack(alignment: .leading, spacing: 0) {
-                if expanded {
-                    expandedPanel(now: context.date)
-                    Divider().opacity(0.35)
-                }
                 collapsedHeader(now: context.date)
+                if expanded {
+                    Divider().opacity(0.35)
+                    expandedPanel(now: context.date)
+                }
             }
             .frame(width: expanded ? 308 : 268)
 
@@ -672,31 +672,32 @@ struct BurnQueueDrawer: View {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
-                            .truncationMode(.middle)
+                            .truncationMode(.tail)
 
-                        Text(compactSubtitle(now: now))
-                            .font(.system(size: 11).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        if let subtitle = compactSubtitle(now: now) {
+                            Text(subtitle)
+                                .font(.system(size: 11).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
                     Spacer(minLength: 4)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Open live Metal laser burn visualizer")
+            .accessibilityLabel("Open live Metal laser burn visualizer")
 
             Button {
                 expanded.toggle()
             } label: {
-                Image(systemName: expanded ? "chevron.down" : "chevron.up")
+                Image(systemName: expanded ? "chevron.up" : "chevron.down")
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .frame(width: 24, height: 24)
                     .background(Theme.surfaceSubtle, in: Circle())
             }
             .buttonStyle(.plain)
-            .help(expanded ? "Collapse burn queue" : "Expand burn queue")
             .accessibilityLabel(expanded ? "Collapse burn queue" : "Expand burn queue")
 
             if !isActive {
@@ -710,7 +711,6 @@ struct BurnQueueDrawer: View {
                         .background(Theme.surfaceSubtle, in: Circle())
                 }
                 .buttonStyle(.plain)
-                .help("Dismiss")
                 .accessibilityLabel("Dismiss burn notification")
             }
         }
@@ -808,12 +808,12 @@ struct BurnQueueDrawer: View {
         .frame(width: 26, height: 26)
     }
 
-    private func compactSubtitle(now: Date) -> String {
+    private func compactSubtitle(now: Date) -> String? {
         if isCompleted {
             if let p = model.burnProgress {
-                return "\(BurnETATracker.formatElapsed(p.elapsedSeconds)) · Click to inspect"
+                return BurnETATracker.formatElapsed(p.elapsedSeconds)
             }
-            return "Click to inspect"
+            return nil
         }
         if model.burnPreparing {
             return "Generating optical master…"

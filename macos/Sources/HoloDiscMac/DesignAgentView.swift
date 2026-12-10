@@ -501,7 +501,6 @@ struct DesignAgentView: View {
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help("Choose AI backend (Auto, Antigravity, Codex, Claude, or Gemini)")
 
             Spacer()
 
@@ -515,7 +514,6 @@ struct DesignAgentView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Connections & API Keys (⌘,)")
             .accessibilityLabel("Connections & API Keys")
 
             Button {
@@ -530,7 +528,6 @@ struct DesignAgentView: View {
             }
             .buttonStyle(.plain)
             .disabled(agent.entries.isEmpty && !agent.busy && model.review.agentStates.isEmpty && !model.review.isRunning)
-            .help("Clear conversation and review")
             .accessibilityLabel("Clear conversation and review")
         }
         .padding(.horizontal, 14)
@@ -576,7 +573,6 @@ struct DesignAgentView: View {
             )
         }
         .buttonStyle(.plain)
-        .help("Pre-Burn Review & Council settings (⇧⌘R)")
         .popover(isPresented: $model.showReviewCouncilPopover, arrowEdge: .bottom) {
             ReviewCouncilPopover(model: model) {
                 model.showReviewCouncilPopover = false
@@ -677,7 +673,7 @@ struct DesignAgentView: View {
                             .frame(width: 18, height: 18)
                     }
                     .buttonStyle(.plain)
-                    .help("Dismiss review report")
+                    .accessibilityLabel("Dismiss review report")
                 }
             }
 
@@ -738,7 +734,7 @@ struct DesignAgentView: View {
                                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                             }
                             .buttonStyle(.plain)
-                            .help("Inspect Multi-Angle Optical Sheet")
+                            .accessibilityLabel("Inspect Multi-Angle Optical Sheet")
                         }
                         if let img = review.anaglyphPreviewImage {
                             Button {
@@ -751,7 +747,7 @@ struct DesignAgentView: View {
                                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                             }
                             .buttonStyle(.plain)
-                            .help("Inspect Stereo Anaglyph & Z-Depth")
+                            .accessibilityLabel("Inspect Stereo Anaglyph & Z-Depth")
                         }
                     }
                 }
@@ -889,7 +885,6 @@ struct DesignAgentView: View {
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(.secondary)
-                        .help("Run Multi-Agent Pre-Burn Review on this design (⇧⌘R)")
 
                         if model.canUndo {
                             Button {
@@ -900,7 +895,6 @@ struct DesignAgentView: View {
                             }
                             .buttonStyle(.plain)
                             .foregroundStyle(Theme.accent)
-                            .help("Undo this design step (⌘Z)")
                         }
                     }
                 }
@@ -986,7 +980,7 @@ struct DesignAgentView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
-                .help("Cancel generation")
+                .accessibilityLabel("Cancel generation")
             case .done:
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 12))
@@ -1074,7 +1068,6 @@ struct DesignAgentView: View {
                             .background(Theme.surfaceElevated, in: Circle())
                     }
                     .buttonStyle(.plain)
-                    .help("Stop generating")
                     .accessibilityLabel("Stop generating")
                 } else {
                     let empty = agent.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1089,7 +1082,6 @@ struct DesignAgentView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(empty || !configured)
-                    .help(configured ? "Send prompt (Return)" : "Connect ChatGPT or Gemini in Settings (⌘,)")
                     .accessibilityLabel("Send prompt")
                 }
             }
@@ -1167,7 +1159,6 @@ private struct QuickActionTile: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .help(action.prompt)
     }
 }
 
@@ -1201,7 +1192,7 @@ private struct ReviewCouncilPopover: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(subs.refreshing)
-                .help("Refresh agent status")
+                .accessibilityLabel("Refresh agent status")
             }
 
             FlowLayout(spacing: 6, lineSpacing: 6) {

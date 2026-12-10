@@ -38,13 +38,13 @@ struct SidebarView: View {
     // MARK: - Pinned Top Controls (Disc Overview + Quick Add)
 
     private var pinnedTopControls: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 13) {
             discOverviewButton
             pinnedQuickAddBar
         }
         .padding(.horizontal, 10)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
+        .padding(.top, 10)
+        .padding(.bottom, 14)
     }
 
     private var discOverviewButton: some View {
@@ -99,7 +99,6 @@ struct SidebarView: View {
                 if !model.showInspector { model.toggleInspector() }
             }
         }
-        .help("Click for Disc Settings · Double-click to rename")
     }
 
     private var pinnedQuickAddBar: some View {
@@ -155,7 +154,6 @@ struct SidebarView: View {
                 .buttonStyle(.plain)
                 .menuIndicator(.hidden)
                 .tint(.primary)
-                .help("Add a parametric 3D shape")
             }
 
             HStack(spacing: 5) {
@@ -206,8 +204,8 @@ struct SidebarView: View {
                 Spacer()
             }
             .padding(.horizontal, 10)
-            .padding(.top, 9)
-            .padding(.bottom, 4)
+            .padding(.top, 14)
+            .padding(.bottom, 6)
 
             ScrollView {
                 if displayLayers.isEmpty {
@@ -384,7 +382,7 @@ struct SidebarView: View {
     private var sidebarFooter: some View {
         VStack(spacing: 0) {
             Divider()
-            VStack(spacing: 4) {
+            VStack(spacing: 5) {
                 SidebarFooterButton(
                     title: "Templates",
                     symbol: "sparkles",
@@ -429,7 +427,7 @@ struct SidebarView: View {
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.vertical, 12)
         }
     }
 
@@ -578,7 +576,6 @@ private struct SidebarLayerRow: View {
                 .buttonStyle(.plain)
                 .opacity(showsVisibilityToggle ? 1 : 0)
                 .allowsHitTesting(showsVisibilityToggle)
-                .help(layer.isVisible ? "Hide Layer" : "Show Layer")
                 .accessibilityLabel(layer.isVisible ? "Hide \(layer.name)" : "Show \(layer.name)")
             }
         }
@@ -702,7 +699,6 @@ private struct SidebarHomeButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .help("Home · Saved Discs (⇧⌘H)")
         .accessibilityLabel("Home")
     }
 }
@@ -741,7 +737,7 @@ private struct SidebarQuickTile: View {
         .disabled(disabled)
         .opacity(disabled ? 0.45 : 1)
         .onHover { hovered = $0 }
-        .help(help)
+        .accessibilityHint(help)
     }
 }
 
@@ -790,7 +786,7 @@ private struct SidebarFooterButton: View {
         .disabled(disabled)
         .opacity(disabled ? 0.45 : 1)
         .onHover { hovered = $0 }
-        .help(help)
+        .accessibilityHint(help)
     }
 }
 
@@ -875,7 +871,6 @@ private struct StarterLookRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .help("\(template.label) — \(template.subtitle)")
     }
 }
 

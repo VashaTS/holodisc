@@ -33,13 +33,50 @@ quit_running() {
 
 echo "▸ swift build -c $CONFIG"
 swift build --package-path "$ROOT_DIR" -c "$CONFIG" --product HoloDiscMac
+swift build --package-path "$ROOT_DIR" -c "$CONFIG" --product HoloDiscLiveActivity
 BIN_DIR="$(swift build --package-path "$ROOT_DIR" -c "$CONFIG" --show-bin-path)"
 
 quit_running
 rm -rf "$APP_BUNDLE"
-mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
+mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources" "$APP_BUNDLE/Contents/PlugIns"
 cp "$BIN_DIR/HoloDiscMac" "$APP_BINARY"
 chmod +x "$APP_BINARY"
+
+# Embed native macOS WidgetKit Live Activity extension (.appex)
+EXT_BUNDLE="$APP_BUNDLE/Contents/PlugIns/HoloDiscLiveActivity.appex"
+EXT_BINARY="$EXT_BUNDLE/Contents/MacOS/HoloDiscLiveActivity"
+mkdir -p "$EXT_BUNDLE/Contents/MacOS" "$EXT_BUNDLE/Contents/Resources"
+cp "$BIN_DIR/HoloDiscLiveActivity" "$EXT_BINARY"
+chmod +x "$EXT_BINARY"
+
+/usr/bin/python3 - "$EXT_BUNDLE/Contents/Info.plist" "$BUNDLE_ID.LiveActivity" <<'PY'
+import plistlib, sys
+with open(sys.argv[1], "wb") as f:
+    plistlib.dump({
+        "CFBundleExecutable": "HoloDiscLiveActivity",
+        "CFBundleIdentifier": sys.argv[2],
+        "CFBundleName": "HoloDiscLiveActivity",
+        "CFBundleDisplayName": "HoloDisc Burn Activity",
+        "CFBundlePackageType": "XPC!",
+        "CFBundleShortVersionString": "1.0.0",
+        "CFBundleVersion": "1",
+        "LSMinimumSystemVersion": "14.0",
+        "NSExtension": {
+            "NSExtensionPointIdentifier": "com.apple.widgetkit-extension",
+        },
+    }, f)
+PY
+
+cat > "$WORK_DIR/live-activity.entitlements" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.app-sandbox</key>
+  <true/>
+</dict>
+</plist>
+PLIST
 
 echo "▸ icon (Icon Composer actool → Assets.car + HoloDisc.icns)"
 APP_ICONS_SRC="$ROOT_DIR/Sources/HoloDiscMac/Resources/AppIcons"
@@ -98,6 +135,8 @@ with open(sys.argv[1], "wb") as f:
         "NSPrincipalClass": "NSApplication",
         "NSHighResolutionCapable": True,
         "NSSupportsAutomaticGraphicsSwitching": True,
+        "NSSupportsLiveActivities": True,
+        "NSSupportsLiveActivitiesFrequentUpdates": True,
         "CFBundleDocumentTypes": [
             # HoloDisc owns its project packages; models and artwork are only imported.
             {"CFBundleTypeName": "HoloDisc Project", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Owner",
@@ -114,9 +153,11 @@ with open(sys.argv[1], "wb") as f:
     }, f)
 PY
 
-# No App Sandbox entitlements: IOKit SCSITask authoring access needs an unsandboxed process.
+# Host app stays unsandboxed (IOKit SCSITask authoring access needs an unsandboxed process);
+# the embedded WidgetKit Live Activity extension signs with App Sandbox enabled.
 echo "▸ codesign (ad-hoc)"
-codesign --force --deep --sign - "$APP_BUNDLE"
+codesign --force --sign - --entitlements "$WORK_DIR/live-activity.entitlements" "$EXT_BUNDLE"
+codesign --force --sign - "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE"
 echo "✓ $APP_BUNDLE"
 

@@ -93,6 +93,7 @@ public final class LocalSecretStore: Sendable {
         let dir = url.deletingLastPathComponent()
         do {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            _ = Darwin.chmod(dir.path, mode_t(0o700))
         } catch {
             throw LocalSecretStoreError(error.localizedDescription)
         }
@@ -104,10 +105,10 @@ public final class LocalSecretStore: Sendable {
         } catch {
             throw LocalSecretStoreError(error.localizedDescription)
         }
-        // Write to a sibling temp file with 0600 permissions before atomic rename so no
-        // partial or world-readable file ever touches disk.
+        // Write to a sibling temp file with 0600 permissions (O_EXCL | O_NOFOLLOW) before atomic rename
+        // so no partial, symlinked, or world-readable file ever touches disk.
         let tmp = dir.appending(path: ".\(url.lastPathComponent).tmp.\(UUID().uuidString)")
-        let fd = open(tmp.path, O_WRONLY | O_CREAT | O_TRUNC, mode_t(0o600))
+        let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
         guard fd >= 0 else {
             throw LocalSecretStoreError(String(cString: strerror(errno)))
         }
@@ -136,5 +137,10 @@ public final class LocalSecretStore: Sendable {
             try? fm.removeItem(at: tmp)
             throw LocalSecretStoreError(err)
         }
+        // Exclude local API keys and OAuth tokens from Time Machine and cloud backups.
+        var targetURL = url
+        var resourceValues = URLResourceValues()
+        resourceValues.isExcludedFromBackup = true
+        try? targetURL.setResourceValues(resourceValues)
     }
 }

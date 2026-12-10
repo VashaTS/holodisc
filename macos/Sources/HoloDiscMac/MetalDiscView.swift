@@ -328,14 +328,9 @@ struct DiscCanvas: View {
     @ViewBuilder
     private var transientToast: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if model.isComputing || model.exportProgress != nil || model.status != nil {
+            if model.exportProgress != nil || model.status != nil {
                 HStack(spacing: 8) {
-                    if model.isComputing {
-                        ProgressView().controlSize(.mini)
-                        Text("Composing…")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.primary)
-                    } else if let status = model.status {
+                    if let status = model.status {
                         Text(status)
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(.primary)
@@ -367,7 +362,6 @@ struct DiscCanvas: View {
         }
         .frame(maxWidth: 460, alignment: .leading)
         .allowsHitTesting(false)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.isComputing)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.status)
     }
 
@@ -783,8 +777,11 @@ struct AnimateStageBar: View {
     }
 
     private var frameLabel: String {
-        guard model.project.animation.mode == .tiltFlipbook else { return model.project.animation.mode.label }
-        return "Frame \(model.currentFrameIndex + 1) of \(model.project.animation.resolvedFrameCount)"
+        switch model.project.animation.mode {
+        case .static3D: return "Motion Off"
+        case .tiltFlipbook: return "Frame \(model.currentFrameIndex + 1) of \(model.project.animation.resolvedFrameCount)"
+        case .turntable: return model.project.animation.mode.label
+        }
     }
 }
 

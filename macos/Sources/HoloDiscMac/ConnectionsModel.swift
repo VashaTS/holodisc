@@ -235,7 +235,7 @@ final class DepthStudio {
         }
     }
     var hologramFraming = true
-    var depthBackend: DepthEstimationBackend = .nanoBanana3
+    var depthBackend: DepthEstimationBackend = .depthPro2
     var variant: DepthPro2Variant = .small
     /// Relief tuning; every change re-renders the depth preview and the mesh.
     var settings = DepthReliefSettings() {

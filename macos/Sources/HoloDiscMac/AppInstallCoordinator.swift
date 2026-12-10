@@ -102,7 +102,7 @@ final class AppInstallCoordinator {
                 if isFromDMG, let volumeRoot = Self.dmgVolumeRoot(for: sourceURL) {
                     let proc = Process()
                     proc.executableURL = URL(fileURLWithPath: "/bin/sh")
-                    proc.arguments = ["-c", "sleep 1.2 && /usr/bin/hdiutil detach -quiet \"\(volumeRoot.path)\""]
+                    proc.arguments = Self.dmgDetachArguments(for: volumeRoot.path)
                     try? proc.run()
                 }
 
@@ -114,6 +114,12 @@ final class AppInstallCoordinator {
                 errorMessage = error.localizedDescription
             }
         }
+    }
+
+    nonisolated static func dmgDetachArguments(for volumePath: String) -> [String] {
+        // Pass volumePath as positional $1 (never interpolated into the shell command string)
+        // so metacharacters in crafted DMG volume names cannot inject shell commands.
+        ["-c", "sleep 1.2 && /usr/bin/hdiutil detach -quiet -- \"$1\"", "_", volumePath]
     }
 
     private nonisolated static func dmgVolumeRoot(for url: URL) -> URL? {

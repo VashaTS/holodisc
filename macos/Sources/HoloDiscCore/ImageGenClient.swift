@@ -506,8 +506,18 @@ public struct ImageGenClient: Sendable {
     /// when `false`, tries direct Gemini first and automatically falls back to Vercel AI Gateway on HTTP 429.
     public var preferGateway: Bool
 
+    /// Shared ephemeral URLSession that blocks HTTP redirects so API keys (`Authorization` /
+    /// `x-goog-api-key`) are never forwarded to an untrusted redirect target.
+    public static let secureSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
+        return URLSession(configuration: config, delegate: NoRedirectSessionDelegate.shared, delegateQueue: nil)
+    }()
+
     /// Live client wired to the shared environment / local `0600` Settings stores.
-    public init(session: URLSession = .shared,
+    public init(session: URLSession = ImageGenClient.secureSession,
                 preferGateway: Bool = ImageGenPreferenceStore.preferGateway()) {
         self.session = session
         self.apiKey = { try ImageGenCredentialStore.shared.key() }
@@ -517,7 +527,7 @@ public struct ImageGenClient: Sendable {
 
     /// Injectable client for tests and background credential wrappers. Passing only `apiKey:` keeps
     /// `gatewayAPIKey` nil so tests never pick up host environment or saved credentials accidentally.
-    public init(session: URLSession = .shared,
+    public init(session: URLSession = ImageGenClient.secureSession,
                 apiKey: @escaping @Sendable () async throws -> String,
                 gatewayAPIKey: (@Sendable () async -> String?)? = nil,
                 preferGateway: Bool = true) {
@@ -830,7 +840,7 @@ public struct ImageGenClient: Sendable {
                 return .inline(data: decoded.data, mimeType: decoded.mimeType)
             }
             if let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(),
-               scheme == "https" || scheme == "http" {
+               scheme == "https" {
                 return .remoteURL(url)
             }
             throw ImageGenError.undecodableImage
@@ -929,5 +939,18 @@ public struct ImageGenClient: Sendable {
 
     private static func objects(_ value: Any?) -> [[String: Any]] {
         (value as? [Any] ?? []).compactMap { $0 as? [String: Any] }
+    }
+}
+
+/// Blocks automatic HTTP redirects so `Authorization` and `x-goog-api-key` headers are never
+/// forwarded to an untrusted redirect target.
+final class NoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    static let shared = NoRedirectSessionDelegate()
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }
