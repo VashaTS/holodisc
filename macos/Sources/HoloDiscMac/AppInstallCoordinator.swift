@@ -27,12 +27,18 @@ final class AppInstallCoordinator {
         )
     }
 
+    var isLaunchedFromDiskImage: Bool {
+        Bundle.main.bundleURL.standardizedFileURL.path.hasPrefix("/Volumes/")
+    }
+
     nonisolated static func needsInstallPrompt(
         bundleURL: URL,
         environment: [String: String]
     ) -> Bool {
         guard bundleURL.pathExtension == "app" else { return false }
-        if environment["HOLODISC_SNAPSHOT_QA"] == "1" || environment["HOLODISC_SUPPORT_DIR"] != nil {
+        if environment["HOLODISC_SNAPSHOT_QA"] == "1"
+            || environment["HOLODISC_E2E_FLOW"] == "1"
+            || environment["HOLODISC_SUPPORT_DIR"] != nil {
             return false
         }
         let path = bundleURL.standardizedFileURL.path
@@ -49,7 +55,8 @@ final class AppInstallCoordinator {
         return true
     }
 
-    /// Evaluates once after launch whether to offer the one-click Install modal.
+    /// Evaluates once after launch whether to offer the one-click Install modal
+    /// (fallback when a user opens `HoloDisc.app` directly from a DMG or Downloads).
     func checkOnLaunch() {
         guard isOutsideApplications else { return }
         let currentPath = Bundle.main.bundleURL.standardizedFileURL.path
@@ -66,18 +73,46 @@ final class AppInstallCoordinator {
     }
 
     /// Copies the running `.app` atomically into `/Applications/HoloDisc.app`,
-    /// relaunches the installed copy, and cleans up the DMG mount or Downloads copy.
+    /// terminates any previously running instance, exits this temporary instance,
+    /// launches the installed copy as the sole instance, and detaches the DMG.
     func installAndOpen() {
         guard !isInstalling else { return }
         isInstalling = true
         errorMessage = nil
-        installStatus = "Installing to Applications…"
+        installStatus = "Preparing installation…"
 
         let sourceURL = Bundle.main.bundleURL.standardizedFileURL
         let destinationURL = URL(fileURLWithPath: "/Applications/HoloDisc.app")
 
         Task {
             do {
+                if let bundleID = Bundle.main.bundleIdentifier {
+                    let currentPID = ProcessInfo.processInfo.processIdentifier
+                    let others = NSRunningApplication
+                        .runningApplications(withBundleIdentifier: bundleID)
+                        .filter { $0.processIdentifier != currentPID && !$0.isTerminated }
+                    if !others.isEmpty {
+                        installStatus = "Closing running HoloDisc…"
+                        for app in others {
+                            app.terminate()
+                        }
+                        for _ in 0..<50 where others.contains(where: { !$0.isTerminated }) {
+                            try? await Task.sleep(for: .milliseconds(50))
+                        }
+                        if others.contains(where: { !$0.isTerminated }) {
+                            throw NSError(
+                                domain: "org.holodisc.install",
+                                code: 2,
+                                userInfo: [
+                                    NSLocalizedDescriptionKey:
+                                        "Close the running copy of HoloDisc before installing."
+                                ]
+                            )
+                        }
+                    }
+                }
+
+                installStatus = "Installing to Applications…"
                 let installedURL = try await Task.detached(priority: .userInitiated) {
                     try Self.performCopy(from: sourceURL, to: destinationURL)
                 }.value
@@ -92,22 +127,27 @@ final class AppInstallCoordinator {
                     try? FileManager.default.trashItem(at: sourceURL, resultingItemURL: nil)
                 }
 
-                // Launch the installed copy cleanly.
-                let config = NSWorkspace.OpenConfiguration()
-                config.createsNewApplicationInstance = true
-                config.activates = true
-                _ = try await NSWorkspace.shared.openApplication(at: installedURL, configuration: config)
+                _ = StudioModel.shared.saveNowSync()
 
-                // If launched from a mounted HoloDisc DMG, detach the disk image in the background.
-                if isFromDMG, let volumeRoot = Self.dmgVolumeRoot(for: sourceURL) {
-                    let proc = Process()
-                    proc.executableURL = URL(fileURLWithPath: "/bin/sh")
-                    proc.arguments = Self.dmgDetachArguments(for: volumeRoot.path)
-                    try? proc.run()
-                }
+                // Spawn a detached handoff script from /tmp that waits for this temporary instance
+                // to exit completely before launching the single installed /Applications/HoloDisc.app
+                // and ejecting the mounted DMG (avoids duplicate instances and AppKit sheet quit blocks).
+                let volumePath = isFromDMG ? Self.dmgVolumeRoot(for: sourceURL)?.path : nil
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+                proc.currentDirectoryURL = URL(fileURLWithPath: "/tmp")
+                proc.standardInput = FileHandle.nullDevice
+                proc.standardOutput = FileHandle.nullDevice
+                proc.standardError = FileHandle.nullDevice
+                proc.arguments = Self.relaunchHandoffArguments(
+                    waitForPID: ProcessInfo.processInfo.processIdentifier,
+                    appPath: installedURL.path,
+                    volumePath: volumePath
+                )
+                try proc.run()
 
-                // Terminate the temporary instance now that the installed app is open.
-                NSApp.terminate(nil)
+                showInstallSheet = false
+                exit(0)
             } catch {
                 isInstalling = false
                 installStatus = nil
@@ -116,9 +156,35 @@ final class AppInstallCoordinator {
         }
     }
 
+    nonisolated static func relaunchHandoffArguments(
+        waitForPID pid: Int32,
+        appPath: String,
+        volumePath: String?
+    ) -> [String] {
+        // Pass PID and paths as positional arguments ($1, $2, $3) — never interpolated into
+        // the shell string — so metacharacters in crafted DMG volume names cannot inject commands.
+        let script = """
+        pid="$1"
+        app="$2"
+        vol="$3"
+        i=0
+        while [ "$i" -lt 100 ] && kill -0 "$pid" 2>/dev/null; do
+          sleep 0.05
+          i=$((i + 1))
+        done
+        /usr/bin/open -a "$app"
+        if [ -n "$vol" ]; then
+          for _ in 1 2 3 4 5; do
+            /usr/bin/hdiutil detach -quiet -- "$vol" >/dev/null 2>&1 && break
+            sleep 0.3
+          done
+        fi
+        """
+        return ["-c", script, "_", String(pid), appPath, volumePath ?? ""]
+    }
+
     nonisolated static func dmgDetachArguments(for volumePath: String) -> [String] {
-        // Pass volumePath as positional $1 (never interpolated into the shell command string)
-        // so metacharacters in crafted DMG volume names cannot inject shell commands.
+        // Kept for compatibility; pass volumePath as positional $1 (never interpolated).
         ["-c", "sleep 1.2 && /usr/bin/hdiutil detach -quiet -- \"$1\"", "_", volumePath]
     }
 
@@ -184,10 +250,17 @@ final class AppInstallCoordinator {
 
 // MARK: - Minimal One-Click Install Sheet
 
-/// Clean, ChatGPT-style single-button install prompt shown when `HoloDisc.app` is opened
-/// outside `/Applications`. Zero drag-and-drop required.
+/// Fallback one-click install prompt shown if `HoloDisc.app` is launched directly from
+/// a DMG or Downloads folder instead of dragging to `/Applications`.
 struct InstallHoloDiscSheet: View {
     @Bindable var installer: AppInstallCoordinator
+
+    private var subtitle: String {
+        if installer.isLaunchedFromDiskImage {
+            return "Moves HoloDisc to your Applications folder, ejects this disk image, and reopens HoloDisc."
+        }
+        return "Moves HoloDisc to your Applications folder so Spotlight, updates, and .holodisc files work smoothly."
+    }
 
     var body: some View {
         VStack(spacing: 18) {
@@ -217,7 +290,7 @@ struct InstallHoloDiscSheet: View {
                     .font(.system(size: 20, weight: .semibold))
                     .foregroundStyle(.primary)
 
-                Text("Moves HoloDisc to your Applications folder so Spotlight, updates, and .holodisc files work smoothly.")
+                Text(subtitle)
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)

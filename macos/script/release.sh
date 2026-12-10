@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build, optionally Developer-ID sign + Apple-notarize, and package HoloDisc for macOS:
 #   - HoloDisc-<ver>-macOS-<arch>.pkg  (double-click native macOS installer → /Applications + auto-launch)
-#   - HoloDisc-<ver>-macOS-<arch>.dmg  (clean single-icon DMG — double-click HoloDisc.app → 1-click Install & Open)
+#   - HoloDisc-<ver>-macOS-<arch>.dmg  (drag-to-Applications DMG: HoloDisc.app + Applications shortcut)
 #   - HoloDisc-<ver>-macOS-<arch>.zip  (direct archive for CLI / Homebrew / fallback)
 #   - SHA256SUMS.txt
 #
@@ -200,11 +200,12 @@ if [ -n "${DEVELOPER_ID_INSTALLER:-}" ]; then
 fi
 productbuild "${PRODUCTBUILD_ARGS[@]}" "$PKG_PATH" >/dev/null
 
-# 3. Clean single-icon DMG (double-click HoloDisc.app → built-in 1-click Install & Open)
-echo "▸ Building single-icon DMG $DMG_NAME"
+# 3. Traditional drag-to-Applications DMG (HoloDisc.app + Applications symlink)
+echo "▸ Building drag-to-Applications DMG $DMG_NAME"
 DMG_STAGING="$WORK_DIR/dmg-staging"
 mkdir -p "$DMG_STAGING"
 ditto "$APP_BUNDLE" "$DMG_STAGING/HoloDisc.app"
+ln -s /Applications "$DMG_STAGING/Applications"
 rm -f "$DMG_PATH" "$DMG_ALIAS_PATH"
 hdiutil create \
   -volname "HoloDisc ${VERSION}" \
@@ -242,6 +243,6 @@ echo "▸ Generating SHA-256 checksums"
 cat "$DIST_DIR/SHA256SUMS.txt"
 echo "✓ Release installers ready:"
 echo "  - $PKG_PATH (double-click installer)"
-echo "  - $DMG_PATH (double-click app → 1-click Install & Open)"
+echo "  - $DMG_PATH (drag HoloDisc.app to Applications)"
 echo "  - $DMG_ALIAS_PATH (stable latest-release download alias)"
 echo "  - $ZIP_PATH"
