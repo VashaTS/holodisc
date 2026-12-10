@@ -10,7 +10,11 @@
 
 Every bright pixel on a HoloDisc is a physical diffraction grating etched directly into the disc's `0.32 µm` ISO/IEC 30190 `1-7PP` spiral data track, splitting white LED light into full-spectrum 3D depth and smooth horizontal stereo parallax—no lasers or optical tables required.
 
-Website: [https://holodisc.vercel.app](https://holodisc.vercel.app)
+Website: [holodisc.vercel.app](https://holodisc.vercel.app) · [Recommended Hardware Kit](https://holodisc.vercel.app/#hardware)
+
+<p align="center">
+  <img src="macos/docs/media/holodisc-studio.png" width="900" alt="HoloDisc macOS Metal Studio showing a real-time 3D Blu-ray hologram preview, layer stack, and optical inspector" />
+</p>
 
 ---
 
@@ -57,6 +61,8 @@ npm run holodisc -- --help
 
 ## Hardware You Need
 
+**Recommended setup:** Browse the full [HoloDisc Hardware Kit](https://holodisc.vercel.app/#hardware) (USB Blu-ray writer, 25 GB HTL discs, 5000K point LED, acrylic stands, EVA storage binder, slim jewel cases, desk LED spotlight, and USB-C display turntable).
+
 1. **USB Blu-ray writer** (e.g., Buffalo `BRXL-PUS6U3-BK/N`, LG `BU40N` / `BP71N`)
 2. **25 GB single-layer BD-R HTL discs** (never LTH organic-dye, dual-layer BD-R DL, or BD-RE)
 3. **Single-LED point light** (white penlight or phone LED held ~40° off-axis — **never use lasers**)
@@ -68,6 +74,10 @@ npm run holodisc -- --help
 1. **Track pitch & grating equation:** Blank BD-R tracks sit `0.32 µm` apart. Varying mark lengths encoded as `1-7PP` channel runs (`2T`–`8T`+) tunes the tangential period `Λ_t` along each track, steering escaping first-order wavelengths into calibrated rainbow hues across the CIE 1931 spectrum.
 2. **Total internal reflection dark field:** High-frequency `2T`/`3T` carrier runs diffract light above the polycarbonate/air critical angle (`n = 1.62`), trapping stray reflections inside the disc cover so dark areas stay ink-black.
 3. **3D binocular stereo parallax:** Azimuthal projection maps multi-view depth fields onto sectors around the spiral so your left and right eyes intercept slightly shifted parallax perspectives as you tilt the disc.
+
+| Physical CIE 1931 Diffraction Simulation | `0.32 µm` BD-R Optical Bench |
+| :---: | :---: |
+| <img src="macos/docs/media/holodisc-diffraction-preview.png" width="440" alt="Real-time 3D CIE 1931 diffraction simulation on a 25 GB Blu-ray disc" /> | <img src="macos/docs/media/holodisc-optical-bench.png" width="440" alt="Interactive 0.32 um BD-R optical bench cross-section and 1-7PP grating solver" /> |
 
 ---
 
