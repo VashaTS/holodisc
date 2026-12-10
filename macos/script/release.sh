@@ -200,19 +200,46 @@ if [ -n "${DEVELOPER_ID_INSTALLER:-}" ]; then
 fi
 productbuild "${PRODUCTBUILD_ARGS[@]}" "$PKG_PATH" >/dev/null
 
-# 3. Traditional drag-to-Applications DMG (HoloDisc.app + Applications symlink)
+# 3. Traditional drag-to-Applications DMG (HoloDisc.app + Applications symlink + custom Retina layout)
 echo "▸ Building drag-to-Applications DMG $DMG_NAME"
 DMG_STAGING="$WORK_DIR/dmg-staging"
 mkdir -p "$DMG_STAGING"
 ditto "$APP_BUNDLE" "$DMG_STAGING/HoloDisc.app"
 ln -s /Applications "$DMG_STAGING/Applications"
 rm -f "$DMG_PATH" "$DMG_ALIAS_PATH"
-hdiutil create \
-  -volname "HoloDisc ${VERSION}" \
-  -srcfolder "$DMG_STAGING" \
-  -ov -format UDZO \
-  -imagekey zlib-level=9 \
-  "$DMG_PATH" >/dev/null
+
+BG_SRC="$ROOT_DIR/script/dmg-background@2x.png"
+LAYOUT_SCRIPT="$ROOT_DIR/script/apply_dmg_layout.py"
+if [ -f "$BG_SRC" ] && [ -f "$LAYOUT_SCRIPT" ] && command -v uvx >/dev/null 2>&1; then
+  mkdir -p "$DMG_STAGING/.background"
+  cp "$BG_SRC" "$DMG_STAGING/.background/background.png"
+  RW_DMG="$WORK_DIR/HoloDisc-rw.dmg"
+  hdiutil create \
+    -volname "HoloDisc ${VERSION}" \
+    -srcfolder "$DMG_STAGING" \
+    -ov -format UDRW \
+    "$RW_DMG" >/dev/null
+  MOUNT_OUT="$(hdiutil attach -readwrite -noverify -noautoopen -nobrowse "$RW_DMG")"
+  VOL_PATH="$(echo "$MOUNT_OUT" | awk -F'\t' '/\/Volumes\//{print $NF; exit}')"
+  if [ -n "$VOL_PATH" ] && [ -d "$VOL_PATH" ]; then
+    chflags hidden "$VOL_PATH/.background" 2>/dev/null || true
+    uvx --quiet --with ds-store --with mac-alias python3 "$LAYOUT_SCRIPT" "$VOL_PATH" "$VOL_PATH/.background/background.png"
+    sync
+    hdiutil detach -quiet "$VOL_PATH"
+  fi
+  hdiutil convert "$RW_DMG" \
+    -format UDZO \
+    -imagekey zlib-level=9 \
+    -o "$DMG_PATH" >/dev/null
+  rm -f "$RW_DMG"
+else
+  hdiutil create \
+    -volname "HoloDisc ${VERSION}" \
+    -srcfolder "$DMG_STAGING" \
+    -ov -format UDZO \
+    -imagekey zlib-level=9 \
+    "$DMG_PATH" >/dev/null
+fi
 if [ -n "${DEVELOPER_ID_APP:-}" ]; then
   codesign --force --timestamp --sign "$DEVELOPER_ID_APP" "$DMG_PATH"
 fi

@@ -497,7 +497,15 @@ public struct HoloDiscMCPInstaller: Sendable {
         do {
             try data.write(to: tmp, options: .atomic)
             try fm.setAttributes([.posixPermissions: targetMode], ofItemAtPath: tmp.path)
-            _ = try fm.replaceItemAt(url, withItemAt: tmp)
+            if fm.fileExists(atPath: url.path) {
+                _ = try fm.replaceItemAt(url, withItemAt: tmp)
+            } else {
+                // Handle a dangling symlink at the destination path before moving the new file into place.
+                if (try? fm.destinationOfSymbolicLink(atPath: url.path)) != nil {
+                    try fm.removeItem(at: url)
+                }
+                try fm.moveItem(at: tmp, to: url)
+            }
         } catch {
             try? fm.removeItem(at: tmp)
             throw MCPInstallerError.writeFailed(error.localizedDescription)

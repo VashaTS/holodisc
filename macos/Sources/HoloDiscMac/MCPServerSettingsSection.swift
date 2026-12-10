@@ -11,6 +11,7 @@ struct MCPServerSettingsSection: View {
     @AppStorage("holodisc.mcp.readOnlyMode") private var readOnlyMode = false
     @State private var feedbackMessage: String?
     @State private var errorMessage: String?
+    @State private var rowErrorMessages: [MCPClientTarget: String] = [:]
 
     private let installer = HoloDiscMCPInstaller()
 
@@ -52,11 +53,14 @@ struct MCPServerSettingsSection: View {
                 .onChange(of: readOnlyMode) { _, _ in
                     // Re-apply connected configs when switching read-only mode so existing links stay in sync.
                     errorMessage = nil
+                    feedbackMessage = nil
+                    rowErrorMessages = [:]
                     var failures: [String] = []
                     for st in statuses where st.isConnected {
                         do {
                             try installer.connect(st.target, readOnly: readOnlyMode)
                         } catch {
+                            rowErrorMessages[st.target] = error.localizedDescription
                             failures.append("\(st.target.displayName): \(error.localizedDescription)")
                         }
                     }
@@ -65,52 +69,74 @@ struct MCPServerSettingsSection: View {
                     }
                     refresh()
                 }
+
+            if let errorMessage {
+                Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                    .font(Theme.caption)
+                    .foregroundStyle(Theme.warn)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let feedbackMessage {
+                Label(feedbackMessage, systemImage: "checkmark.circle.fill")
+                    .font(Theme.caption)
+                    .foregroundStyle(Theme.ok)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
 
         Section("One-Click Connect") {
             ForEach(statuses) { st in
-                HStack(spacing: 10) {
-                    clientBadge(for: st.target)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 10) {
+                        clientBadge(for: st.target)
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(st.target.displayName)
-                                .font(.system(size: 13, weight: .medium))
-                            if st.isConnected {
-                                Circle()
-                                    .fill(Theme.ok)
-                                    .frame(width: 6, height: 6)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(st.target.displayName)
+                                    .font(.system(size: 13, weight: .medium))
+                                if st.isConnected {
+                                    Circle()
+                                        .fill(Theme.ok)
+                                        .frame(width: 6, height: 6)
+                                }
                             }
+                            Text(st.configPath.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                                .font(Theme.mono)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
                         }
-                        Text(st.configPath.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
-                            .font(Theme.mono)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+
+                        Spacer()
+
+                        if st.target == .cursor && !st.isConnected,
+                           let deepLink = installer.cursorDeepLinkURL(readOnly: readOnlyMode) {
+                            Button("Open in Cursor") {
+                                NSWorkspace.shared.open(deepLink)
+                                HapticManager.shared.detent()
+                            }
+                            .controlSize(.small)
+                        }
+
+                        if st.isConnected {
+                            Button("Disconnect") {
+                                disconnect(st.target)
+                            }
+                            .controlSize(.small)
+                        } else {
+                            Button("Connect") {
+                                connect(st.target)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
                     }
 
-                    Spacer()
-
-                    if st.target == .cursor && !st.isConnected,
-                       let deepLink = installer.cursorDeepLinkURL(readOnly: readOnlyMode) {
-                        Button("Open in Cursor") {
-                            NSWorkspace.shared.open(deepLink)
-                            HapticManager.shared.detent()
-                        }
-                        .controlSize(.small)
-                    }
-
-                    if st.isConnected {
-                        Button("Disconnect") {
-                            disconnect(st.target)
-                        }
-                        .controlSize(.small)
-                    } else {
-                        Button("Connect") {
-                            connect(st.target)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
+                    if let rowError = rowErrorMessages[st.target] {
+                        Label(rowError, systemImage: "exclamationmark.triangle.fill")
+                            .font(Theme.caption)
+                            .foregroundStyle(Theme.warn)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.leading, 32)
                     }
                 }
             }
@@ -152,17 +178,6 @@ struct MCPServerSettingsSection: View {
                 }
                 .controlSize(.small)
             }
-
-            if let feedbackMessage {
-                Label(feedbackMessage, systemImage: "checkmark.circle.fill")
-                    .font(Theme.caption)
-                    .foregroundStyle(Theme.ok)
-            }
-            if let errorMessage {
-                Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                    .font(Theme.caption)
-                    .foregroundStyle(Theme.warn)
-            }
         }
         .onAppear {
             refresh()
@@ -195,30 +210,38 @@ struct MCPServerSettingsSection: View {
 
     private func connect(_ target: MCPClientTarget) {
         errorMessage = nil
+        feedbackMessage = nil
+        rowErrorMessages[target] = nil
         do {
             try installer.connect(target, readOnly: readOnlyMode)
             HapticManager.shared.confirmation()
             feedbackMessage = "Connected \(target.displayName). Restart the client if it is already open."
             refresh()
         } catch {
-            errorMessage = error.localizedDescription
+            rowErrorMessages[target] = error.localizedDescription
+            errorMessage = "\(target.displayName): \(error.localizedDescription)"
         }
     }
 
     private func disconnect(_ target: MCPClientTarget) {
         errorMessage = nil
+        feedbackMessage = nil
+        rowErrorMessages[target] = nil
         do {
             try installer.disconnect(target)
             HapticManager.shared.detent()
             feedbackMessage = "Disconnected \(target.displayName)."
             refresh()
         } catch {
-            errorMessage = error.localizedDescription
+            rowErrorMessages[target] = error.localizedDescription
+            errorMessage = "\(target.displayName): \(error.localizedDescription)"
         }
     }
 
     private func connectAllDetected() {
         errorMessage = nil
+        feedbackMessage = nil
+        rowErrorMessages = [:]
         do {
             let connected = try installer.connectAllDetected(readOnly: readOnlyMode)
             HapticManager.shared.confirmation()
@@ -234,6 +257,7 @@ struct MCPServerSettingsSection: View {
 
     private func installCLISymlink() {
         errorMessage = nil
+        feedbackMessage = nil
         do {
             let link = try installer.installCLISymlink()
             HapticManager.shared.confirmation()
@@ -253,6 +277,7 @@ struct MCPServerSettingsSection: View {
 
     private func exportMCPBundle() {
         errorMessage = nil
+        feedbackMessage = nil
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "mcpb") ?? .zip]
         panel.nameFieldStringValue = "HoloDisc.mcpb"

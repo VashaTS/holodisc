@@ -302,4 +302,30 @@ struct HoloDiscMCPTests {
         let mode = (try FileManager.default.attributesOfItem(atPath: codexURL.path)[.posixPermissions] as? NSNumber)?.intValue
         #expect(mode == 0o600)
     }
+
+    @Test("1-Click MCP Installer creates missing directories and brand-new JSON/TOML config files with 0600 permissions")
+    func oneClickInstallerCreatesNewConfigFilesFromScratch() throws {
+        let fakeHome = FileManager.default.temporaryDirectory
+            .appending(path: "holodisc-mcp-fresh-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: fakeHome, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fakeHome) }
+
+        let fakeBinary = fakeHome.appending(path: "holodisc-mcp")
+        try Data("#!/bin/sh\necho ok\n".utf8).write(to: fakeBinary)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeBinary.path)
+
+        let installer = HoloDiscMCPInstaller(homeDirectory: fakeHome, executablePathOverride: fakeBinary.path)
+
+        for target in [MCPClientTarget.antigravity, .cursor, .claudeDesktop, .codex] {
+            let url = target.configURL(homeDirectory: fakeHome)
+            #expect(!FileManager.default.fileExists(atPath: url.path))
+
+            try installer.connect(target, readOnly: false)
+            #expect(FileManager.default.fileExists(atPath: url.path))
+            #expect(installer.status(for: target).isConnected)
+
+            let mode = (try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)?.intValue
+            #expect(mode == 0o600)
+        }
+    }
 }
