@@ -2,6 +2,12 @@ import AppKit
 import HoloDiscCore
 import SwiftUI
 
+/// Centralized external product URLs so links stay consistent across Home, Sidebar, Settings, and Burn sheets.
+enum HoloDiscLinks {
+    static let site = URL(string: "https://www.holodisc.app")!
+    static let hardwareGuide = URL(string: "https://www.holodisc.app/#hardware")!
+}
+
 /// Native macOS Pro Studio palette and typography tokens for HoloDisc.
 /// Optical stage uses deep obsidian depth so BD-R spectral diffraction stands out;
 /// chrome uses native macOS materials, Liquid Glass (macOS 26+), and restrained accent color.

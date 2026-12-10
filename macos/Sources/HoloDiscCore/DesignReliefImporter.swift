@@ -26,6 +26,39 @@ public struct DesignBitmap: Sendable, Hashable {
         let l = Float(luminance[i]) / 255
         return (invert ? l : 1 - l) * a
     }
+
+    /// Fast deterministic 64-bit FNV-1a content digest over every pixel in 64-bit chunks
+    /// so any interior pixel edit invalidates `PlacedMeshCache` with zero blind spots.
+    var contentDigest: UInt64 {
+        var h: UInt64 = 14_695_981_039_346_656_037
+        @inline(__always) func mix(_ v: UInt64) {
+            h ^= v
+            h &*= 1_099_511_628_211
+        }
+        @inline(__always) func mixBytes(_ bytes: [UInt8]) {
+            bytes.withUnsafeBytes { raw in
+                let words = raw.count / 8
+                let base = raw.baseAddress
+                if let base {
+                    for w in 0..<words {
+                        mix(base.loadUnaligned(fromByteOffset: w * 8, as: UInt64.self))
+                    }
+                    var tail: UInt64 = 0
+                    for i in (words * 8)..<raw.count {
+                        tail = (tail << 8) | UInt64(raw[i])
+                    }
+                    if raw.count % 8 != 0 { mix(tail) }
+                }
+            }
+        }
+        mix(UInt64(bitPattern: Int64(width)))
+        mix(UInt64(bitPattern: Int64(height)))
+        mix(UInt64(bitPattern: Int64(luminance.count)))
+        mix(UInt64(bitPattern: Int64(alpha.count)))
+        mixBytes(luminance)
+        mixBytes(alpha)
+        return h
+    }
 }
 
 public struct ReliefSettings: Sendable, Hashable, Codable {

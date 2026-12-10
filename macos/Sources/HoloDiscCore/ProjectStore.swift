@@ -535,6 +535,12 @@ extension ProjectStore {
     /// Recently opened projects, newest first: at most `maxRecentProjects` packages that still exist,
     /// each once, never the autosave. A missing or unreadable list reads as empty.
     public func recentProjects() -> [URL] {
+        CanonicalFileLockRegistry.withLock(for: recentProjectsURL) {
+            recentProjectsUnlocked()
+        }
+    }
+
+    private func recentProjectsUnlocked() -> [URL] {
         guard let data = try? Data(contentsOf: recentProjectsURL),
               let entries = (try? JSONSerialization.jsonObject(with: data)) as? [Any] else { return [] }
         return recents(from: entries.compactMap { $0 as? String }.filter { $0.hasPrefix("/") }.map(Self.packageURL))
@@ -544,24 +550,25 @@ extension ProjectStore {
     /// is returned even when it cannot be written.
     @discardableResult
     public func noteRecent(_ url: URL) -> [URL] {
-        Self.recentsLock.withLock { storeRecents(recents(from: [url] + recentProjects())) }
+        CanonicalFileLockRegistry.withLock(for: recentProjectsURL) {
+            storeRecents(recents(from: [url] + recentProjectsUnlocked()))
+        }
     }
 
     /// Takes `url` off the recent projects and returns the new list.
     @discardableResult
     public func removeRecent(_ url: URL) -> [URL] {
         let path = Self.standardizedPath(url)
-        return Self.recentsLock.withLock {
-            storeRecents(recentProjects().filter { Self.standardizedPath($0) != path })
+        return CanonicalFileLockRegistry.withLock(for: recentProjectsURL) {
+            storeRecents(recentProjectsUnlocked().filter { Self.standardizedPath($0) != path })
         }
     }
 
     public func clearRecentProjects() {
-        Self.recentsLock.withLock { _ = storeRecents([]) }
+        CanonicalFileLockRegistry.withLock(for: recentProjectsURL) {
+            _ = storeRecents([])
+        }
     }
-
-    /// Keeps two changes to the list in this process from overwriting each other.
-    private static let recentsLock = NSLock()
 
     /// The listable ones among `candidates`, in order: existing packages, each standardised path once,
     /// without the autosave, capped at `maxRecentProjects`.
@@ -806,7 +813,7 @@ extension ProjectStore {
                 fileName: fileName,
                 savedAt: peek.savedAt ?? fileMod,
                 layerCount: peek.layers?.count ?? 0,
-                renderStyle: peek.renderStyle ?? .stereoParallax3D,
+                renderStyle: peek.renderStyle ?? DiscProject().renderStyle,
                 isAutosave: isAutosave
             )
         }
@@ -878,13 +885,8 @@ private struct ProjectFile: Codable {
         lightAzimuthDeg = try c.decodeIfPresent(Double.self, forKey: .lightAzimuthDeg) ?? defaults.lightAzimuthDeg
         mediaPosition = try c.named(.mediaPosition, default: defaults.mediaPosition)
         discSpan = try c.decodeIfPresent(String.self, forKey: .discSpan) ?? defaults.discSpan.storageKey
-        if let rawStyle = try c.decodeIfPresent(String.self, forKey: .renderStyle) {
-            renderStyle = rawStyle == "deepParallax"
-                ? .sculpted3D
-                : (HologramRenderStyle(rawValue: rawStyle) ?? defaults.renderStyle)
-        } else {
-            renderStyle = defaults.renderStyle
-        }
+        renderStyle = (try c.decodeIfPresent(String.self, forKey: .renderStyle))
+            .flatMap(HologramRenderStyle.decodeTolerant) ?? defaults.renderStyle
         mediaPreset = try c.named(.mediaPreset, default: defaults.mediaPreset)
         spiralShearTrimDeg = try c.decodeIfPresent(Double.self, forKey: .spiralShearTrimDeg) ?? defaults.spiralShearTrimDeg
         trimUnusedOuterMargin = try c.decodeIfPresent(Bool.self, forKey: .trimUnusedOuterMargin) ?? defaults.trimUnusedOuterMargin
@@ -943,6 +945,8 @@ private struct LayerRecord: Codable {
     var symmetrySpacing: Double?
     var fillMode: LayerFillMode
     var coverZoom: Double
+    var coverOffsetXMm: Double?
+    var coverOffsetYMm: Double?
     /// `model3D`: reference to an `HDM1` file.
     var mesh: String?
     /// `design2D`: reference to an `HDB1` file, with its `relief`.
@@ -975,6 +979,8 @@ private struct LayerRecord: Codable {
         symmetrySpacing = abs(layer.symmetrySpacing - 1.0) < 1e-6 ? nil : layer.symmetrySpacing
         fillMode = layer.fillMode
         coverZoom = layer.coverZoom
+        coverOffsetXMm = abs(layer.coverOffsetXMm) < 1e-6 ? nil : layer.coverOffsetXMm
+        coverOffsetYMm = abs(layer.coverOffsetYMm) < 1e-6 ? nil : layer.coverOffsetYMm
         let owner = "Layer “\(layer.name)”"
         switch layer.content {
         case .model3D(let mesh):
@@ -1015,6 +1021,8 @@ private struct LayerRecord: Codable {
         symmetrySpacing = try c.decodeIfPresent(Double.self, forKey: .symmetrySpacing)
         fillMode = try c.named(.fillMode, default: .ring)
         coverZoom = try c.decodeIfPresent(Double.self, forKey: .coverZoom) ?? 1.0
+        coverOffsetXMm = try c.decodeIfPresent(Double.self, forKey: .coverOffsetXMm)
+        coverOffsetYMm = try c.decodeIfPresent(Double.self, forKey: .coverOffsetYMm)
         mesh = try c.decodeIfPresent(String.self, forKey: .mesh)
         bitmap = try c.decodeIfPresent(String.self, forKey: .bitmap)
         relief = try c.decodeIfPresent(ReliefSettings.self, forKey: .relief)
@@ -1047,7 +1055,9 @@ private struct LayerRecord: Codable {
                               stereoViewMask: stereoViewMask ?? 0xFF,
                               repeatCount: repeatCount, symmetryMode: symmetryMode,
                               symmetrySpacing: symmetrySpacing ?? 1.0,
-                              fillMode: fillMode, coverZoom: coverZoom)
+                              fillMode: fillMode, coverZoom: coverZoom,
+                              coverOffsetXMm: coverOffsetXMm ?? 0.0,
+                              coverOffsetYMm: coverOffsetYMm ?? 0.0)
         if DiscLayer.repeatRange.contains(repeatCount),
            layer.repeatCount != repeatCount || layer.symmetryMode != symmetryMode {
             // The initialiser normalises pairs a layer can still be in (a mirror with a copy count, a
@@ -1158,20 +1168,10 @@ private struct MediaRecord: Codable {
         guard url.isFileURL else {
             throw ProjectStoreError.corrupt(file: ProjectStore.projectFileName, reason: "media entry must use a local file URL")
         }
-        guard !Self.isSensitiveSystemPath(url.standardizedFileURL.path) else {
+        guard !MediaPathGuard.isSensitiveURL(url) else {
             throw ProjectStoreError.corrupt(file: ProjectStore.projectFileName, reason: "media entry references a restricted credential or system path")
         }
         return MediaFile(id: id, url: url, discPath: discPath, sizeBytes: sizeBytes)
-    }
-
-    static func isSensitiveSystemPath(_ path: String) -> Bool {
-        let lower = path.lowercased()
-        let forbiddenSegments = [
-            "/.ssh/", "/.aws/", "/.gnupg/", "/.kube/", "/.config/gh/",
-            "/library/keychains/", "/library/application support/holodisc/credentials.json",
-            "/etc/passwd", "/etc/shadow", "/etc/sudoers", "/private/etc/",
-        ]
-        return forbiddenSegments.contains { lower.contains($0) }
     }
 }
 

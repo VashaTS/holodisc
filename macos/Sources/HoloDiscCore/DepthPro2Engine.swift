@@ -1148,10 +1148,13 @@ extension DepthPro2Engine {
         /// Start delivering to `handler`, beginning with the latest value if there is one.
         func add(_ id: UUID, _ handler: @escaping Handler) {
             let variant = variant
-            state.withLock { state in
+            let initial: (Double, String)? = state.withLock { state in
                 state.handlers[id] = handler
-                guard let fraction = state.fraction else { return }
-                handler(fraction, DepthPro2Engine.downloadStatus(variant, fraction: fraction))
+                guard let fraction = state.fraction else { return nil }
+                return (fraction, DepthPro2Engine.downloadStatus(variant, fraction: fraction))
+            }
+            if let initial {
+                handler(initial.0, initial.1)
             }
         }
 
@@ -1163,12 +1166,17 @@ extension DepthPro2Engine {
         /// A fraction below the latest one (or not a number) is raised to it; a repeat is dropped.
         func report(_ fraction: Double) {
             let variant = variant
-            state.withLock { state in
+            let delivery: (Double, String, [Handler])? = state.withLock { state in
                 let next = min(1, max(state.fraction ?? 0, fraction.isFinite ? fraction : 0))
-                guard next != state.fraction else { return }
+                guard next != state.fraction else { return nil }
                 state.fraction = next
                 let status = DepthPro2Engine.downloadStatus(variant, fraction: next)
-                for handler in state.handlers.values { handler(next, status) }
+                return (next, status, Array(state.handlers.values))
+            }
+            if let delivery {
+                for handler in delivery.2 {
+                    handler(delivery.0, delivery.1)
+                }
             }
         }
     }

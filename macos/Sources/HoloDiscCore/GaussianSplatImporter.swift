@@ -76,6 +76,120 @@ public struct SplatCropBox: Sendable, Equatable, Codable {
         }
         return true
     }
+
+    /// Canonical perspective projection from normalized model/box space `[-1, 1]^3` into
+    /// preview camera coordinates `(xy, depth)` for a given orbit camera `(camYawDeg, camPitchDeg)`.
+    /// Shared identically by `SplatImportPrepSheet` and `SplatPrepMaskOp` so visual marquee &
+    /// brush strokes match baked geometry pixel-for-pixel.
+    @inline(__always)
+    public static func projectNormalized(
+        _ p: SIMD3<Float>,
+        camYawDeg: Double,
+        camPitchDeg: Double
+    ) -> (xy: SIMD2<Float>, depth: Float) {
+        let yaw = Float(-camYawDeg * .pi / 180.0)
+        let pitch = Float(-camPitchDeg * .pi / 180.0)
+        let cy = cos(yaw), sy = sin(yaw)
+        let cp = cos(pitch), sp = sin(pitch)
+        let x1 = p.x * cy + p.z * sy
+        let z1 = -p.x * sy + p.z * cy
+        let y2 = p.y * cp - z1 * sp
+        let z2 = p.y * sp + z1 * cp
+        let persp = 3.2 / max(0.8, 3.2 - z2)
+        return (SIMD2<Float>(x1 * persp, y2 * persp), z2)
+    }
+}
+
+/// Camera-space visual cropping operation (marquee box keep/erase or circular brush eraser)
+/// evaluated identically in live preview and during final mesh/splat baking.
+public enum SplatPrepMaskOp: Sendable, Hashable {
+    /// Keep only points whose projected position under `(camYawDeg, camPitchDeg)` lies inside the rectangle.
+    case marqueeKeep(minX: Float, maxX: Float, minY: Float, maxY: Float, camYawDeg: Double, camPitchDeg: Double)
+    /// Erase points whose projected position under `(camYawDeg, camPitchDeg)` lies inside the rectangle.
+    case marqueeErase(minX: Float, maxX: Float, minY: Float, maxY: Float, camYawDeg: Double, camPitchDeg: Double)
+    /// Erase points whose projected position under `(camYawDeg, camPitchDeg)` lies within `radius` of any stroke sample.
+    case brushErase(points: [SIMD2<Float>], radius: Float, camYawDeg: Double, camPitchDeg: Double)
+
+    /// Precomputed trig & bounding box for fast evaluation over tens of thousands of splats/triangles.
+    public struct Compiled: Sendable {
+        enum Kind: Sendable {
+            case marqueeKeep(minX: Float, maxX: Float, minY: Float, maxY: Float)
+            case marqueeErase(minX: Float, maxX: Float, minY: Float, maxY: Float)
+            case brushErase(points: [SIMD2<Float>], r2: Float, minX: Float, maxX: Float, minY: Float, maxY: Float)
+        }
+        let cy: Float, sy: Float, cp: Float, sp: Float
+        let kind: Kind
+
+        init(_ op: SplatPrepMaskOp) {
+            let yawDeg: Double
+            let pitchDeg: Double
+            switch op {
+            case .marqueeKeep(let minX, let maxX, let minY, let maxY, let y, let p):
+                yawDeg = y; pitchDeg = p
+                kind = .marqueeKeep(minX: min(minX, maxX), maxX: max(minX, maxX),
+                                    minY: min(minY, maxY), maxY: max(minY, maxY))
+            case .marqueeErase(let minX, let maxX, let minY, let maxY, let y, let p):
+                yawDeg = y; pitchDeg = p
+                kind = .marqueeErase(minX: min(minX, maxX), maxX: max(minX, maxX),
+                                     minY: min(minY, maxY), maxY: max(minY, maxY))
+            case .brushErase(let pts, let radius, let y, let p):
+                yawDeg = y; pitchDeg = p
+                let r = max(0.005, radius)
+                var loX = Float.infinity, hiX = -Float.infinity
+                var loY = Float.infinity, hiY = -Float.infinity
+                for pt in pts {
+                    if pt.x < loX { loX = pt.x }
+                    if pt.x > hiX { hiX = pt.x }
+                    if pt.y < loY { loY = pt.y }
+                    if pt.y > hiY { hiY = pt.y }
+                }
+                kind = .brushErase(points: pts, r2: r * r,
+                                   minX: loX - r, maxX: hiX + r,
+                                   minY: loY - r, maxY: hiY + r)
+            }
+            let yr = Float(-yawDeg * .pi / 180.0)
+            let pr = Float(-pitchDeg * .pi / 180.0)
+            cy = cos(yr); sy = sin(yr)
+            cp = cos(pr); sp = sin(pr)
+        }
+
+        @inline(__always)
+        public func keeps(_ p: SIMD3<Float>) -> Bool {
+            let x1 = p.x * cy + p.z * sy
+            let z1 = -p.x * sy + p.z * cy
+            let y2 = p.y * cp - z1 * sp
+            let z2 = p.y * sp + z1 * cp
+            let persp = 3.2 / max(0.8, 3.2 - z2)
+            let sx = x1 * persp
+            let sy = y2 * persp
+            switch kind {
+            case .marqueeKeep(let minX, let maxX, let minY, let maxY):
+                return sx >= minX && sx <= maxX && sy >= minY && sy <= maxY
+            case .marqueeErase(let minX, let maxX, let minY, let maxY):
+                return !(sx >= minX && sx <= maxX && sy >= minY && sy <= maxY)
+            case .brushErase(let pts, let r2, let minX, let maxX, let minY, let maxY):
+                guard !pts.isEmpty, sx >= minX && sx <= maxX && sy >= minY && sy <= maxY else { return true }
+                for c in pts {
+                    let dx = sx - c.x
+                    let dy = sy - c.y
+                    if dx * dx + dy * dy <= r2 { return false }
+                }
+                return true
+            }
+        }
+    }
+
+    public static func compile(_ ops: [SplatPrepMaskOp]) -> [Compiled] {
+        ops.map(Compiled.init)
+    }
+
+    @inline(__always)
+    public static func keeps(_ p: SIMD3<Float>, compiled: [Compiled]) -> Bool {
+        for mask in compiled {
+            if !mask.keeps(p) { return false }
+        }
+        return true
+    }
 }
 
 /// Options controlling how a 3D Gaussian Splat cloud is converted into a printable hologram `TriangleMesh`.
@@ -94,6 +208,8 @@ public struct GaussianSplatImportOptions: Sendable, Equatable {
     public var rollDeg: Double
     /// Normalized crop volume applied after rotation.
     public var crop: SplatCropBox
+    /// Visual marquee / brush eraser masks applied in camera projection space after rotation.
+    public var masks: [SplatPrepMaskOp]
 
     public init(
         maxSplats: Int = 12_000,
@@ -103,7 +219,8 @@ public struct GaussianSplatImportOptions: Sendable, Equatable {
         yawDeg: Double = 0,
         pitchDeg: Double = 0,
         rollDeg: Double = 0,
-        crop: SplatCropBox = SplatCropBox()
+        crop: SplatCropBox = SplatCropBox(),
+        masks: [SplatPrepMaskOp] = []
     ) {
         self.maxSplats = max(64, maxSplats)
         self.minOpacity = min(0.95, max(0.01, minOpacity))
@@ -113,6 +230,7 @@ public struct GaussianSplatImportOptions: Sendable, Equatable {
         self.pitchDeg = pitchDeg
         self.rollDeg = rollDeg
         self.crop = crop
+        self.masks = masks
     }
 }
 
@@ -172,29 +290,7 @@ public enum GaussianSplatImporter {
 
     /// Intrinsic Z (roll) * X (pitch) * Y (yaw) 3x3 rotation matching `MultiviewProjector` layer orientation.
     public static func eulerRotationMatrix(yawDeg: Double, pitchDeg: Double, rollDeg: Double) -> simd_float3x3 {
-        let yr = Float(yawDeg * .pi / 180.0)
-        let pr = Float(pitchDeg * .pi / 180.0)
-        let rr = Float(rollDeg * .pi / 180.0)
-        let cy = cos(yr), sy = sin(yr)
-        let cp = cos(pr), sp = sin(pr)
-        let cr = cos(rr), sr = sin(rr)
-
-        let rotY = simd_float3x3(columns: (
-            SIMD3(cy, 0, -sy),
-            SIMD3(0, 1, 0),
-            SIMD3(sy, 0, cy)
-        ))
-        let rotX = simd_float3x3(columns: (
-            SIMD3(1, 0, 0),
-            SIMD3(0, cp, sp),
-            SIMD3(0, -sp, cp)
-        ))
-        let rotZ = simd_float3x3(columns: (
-            SIMD3(cr, sr, 0),
-            SIMD3(-sr, cr, 0),
-            SIMD3(0, 0, 1)
-        ))
-        return rotZ * rotX * rotY
+        TriangleMesh.eulerRotationMatrix(yawDeg: yawDeg, pitchDeg: pitchDeg, rollDeg: rollDeg)
     }
 
     // MARK: - Compact `.splat` Parser (32 bytes per record)
@@ -564,7 +660,8 @@ public enum GaussianSplatImporter {
             ? eulerRotationMatrix(yawDeg: options.yawDeg, pitchDeg: options.pitchDeg, rollDeg: options.rollDeg)
             : matrix_identity_float3x3
         let rotQuat = simd_quatf(rotMat)
-        let applyCrop = !options.crop.isFull
+        let compiledMasks = SplatPrepMaskOp.compile(options.masks)
+        let applyCrop = !options.crop.isFull || !compiledMasks.isEmpty
 
         var working: [GaussianSplatPoint] = []
         working.reserveCapacity(baseSplats.count)
@@ -577,7 +674,8 @@ public enum GaussianSplatImporter {
             if hasRotation { centered = rotMat * centered }
             if applyCrop {
                 let normP = centered * invHalf
-                guard options.crop.contains(normP) else { continue }
+                guard options.crop.contains(normP),
+                      SplatPrepMaskOp.keeps(normP, compiled: compiledMasks) else { continue }
             }
             var adjusted = s
             adjusted.position = centered

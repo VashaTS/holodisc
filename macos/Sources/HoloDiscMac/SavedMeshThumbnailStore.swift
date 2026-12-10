@@ -39,11 +39,16 @@ final class SavedMeshThumbnailStore {
         return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 
+    /// Pure read-only lookup safe to call from SwiftUI `body` without mutating `@Observable` state.
     func thumbnail(for asset: SavedMeshAsset) -> NSImage? {
+        images[Self.cacheKey(for: asset)]
+    }
+
+    /// Triggers background thumbnail generation if not already cached or in flight.
+    func requestThumbnail(for asset: SavedMeshAsset) {
         let key = Self.cacheKey(for: asset)
-        if let img = images[key] { return img }
+        guard images[key] == nil else { return }
         request(asset: asset, key: key)
-        return nil
     }
 
     func isLoading(_ asset: SavedMeshAsset) -> Bool {

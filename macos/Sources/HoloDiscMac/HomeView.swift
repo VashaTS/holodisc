@@ -22,6 +22,7 @@ struct HomeView: View {
     @State private var isDropTargeted = false
     @AppStorage("HoloDisc.homeViewMode.v1") private var viewMode: HomeViewMode = .grid
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.openSettings) private var openSettings
     @Namespace private var headerGlassNamespace
 
     private static let relativeDateFormatter: RelativeDateTimeFormatter = {
@@ -99,9 +100,7 @@ struct HomeView: View {
                 prominent: false,
                 reduceTransparency: reduceTransparency
             ) {
-                if let url = URL(string: "https://www.holodisc.app/#hardware") {
-                    NSWorkspace.shared.open(url)
-                }
+                NSWorkspace.shared.open(HoloDiscLinks.hardwareGuide)
             }
 
             HomeGlassActionButton(
@@ -120,6 +119,16 @@ struct HomeView: View {
                 reduceTransparency: reduceTransparency
             ) {
                 model.newProject()
+            }
+
+            HomeGlassActionButton(
+                title: nil,
+                systemImage: "gearshape",
+                prominent: false,
+                reduceTransparency: reduceTransparency,
+                accessibilityLabel: "Settings"
+            ) {
+                openSettings()
             }
         }
 
@@ -546,41 +555,34 @@ struct HomeView: View {
     }
 
     private func handleDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
-        var accepted = false
-        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-            accepted = true
-            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                let url: URL? = if let data = item as? Data {
-                    URL(dataRepresentation: data, relativeTo: nil)
-                } else if let direct = item as? URL {
-                    direct
-                } else {
-                    nil
-                }
-                guard let url else { return }
-                Task { @MainActor in
-                    if ProjectStore.isProjectPackage(url) {
-                        model.openProject(at: url)
-                    } else {
-                        model.showHome = false
-                        model.importFiles([url])
-                    }
-                }
+        let matching = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        guard !matching.isEmpty else { return false }
+        Task {
+            let urls = await StudioModel.urls(from: matching)
+            guard !urls.isEmpty else { return }
+            if let package = urls.first(where: { ProjectStore.isProjectPackage($0) }) {
+                model.openProject(at: package)
+            } else {
+                model.showHome = false
+                model.importFiles(urls)
             }
         }
-        return accepted
+        return true
     }
 }
 
 /// Capsule button styled in native macOS 26+ Liquid Glass (tinted for primary CTA)
 /// with crisp translucent material fallbacks on macOS 14–15 and Reduce Transparency.
 private struct HomeGlassActionButton: View {
-    let title: String
+    let title: String?
     let systemImage: String?
     let prominent: Bool
     let reduceTransparency: Bool
+    var accessibilityLabel: String? = nil
     let action: () -> Void
     @State private var hovered = false
+
+    private var isIconOnly: Bool { title == nil && systemImage != nil }
 
     var body: some View {
         Button {
@@ -590,6 +592,7 @@ private struct HomeGlassActionButton: View {
             glassBody
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel ?? title ?? "")
         .onHover { hovered = $0 }
     }
 
@@ -598,14 +601,16 @@ private struct HomeGlassActionButton: View {
         let label = HStack(spacing: 5) {
             if let systemImage {
                 Image(systemName: systemImage)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: isIconOnly ? 13 : 12, weight: isIconOnly ? .medium : .semibold))
             }
-            Text(title)
-                .font(.system(size: 13, weight: prominent ? .semibold : .medium))
+            if let title {
+                Text(title)
+                    .font(.system(size: 13, weight: prominent ? .semibold : .medium))
+            }
         }
-        .foregroundStyle(prominent ? Color.white : Color.primary)
-        .padding(.horizontal, prominent ? 14 : 12)
-        .frame(height: 32)
+        .foregroundStyle(prominent ? Color.white : (isIconOnly ? Color.secondary : Color.primary))
+        .padding(.horizontal, isIconOnly ? 0 : (prominent ? 14 : 12))
+        .frame(width: isIconOnly ? 32 : nil, height: 32)
         .contentShape(Capsule())
 
         if reduceTransparency {

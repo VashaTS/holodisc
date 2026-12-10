@@ -53,9 +53,9 @@ final class AppIconManager {
     private static let defaultsKey = "HoloDisc.selectedAppIcon.v1"
 
     private(set) var selected: HoloDiscAppIcon
-    private var thumbnailCache: [HoloDiscAppIcon: NSImage] = [:]
-    private var previewCache: [String: NSImage] = [:]
-    private var dockIconCache: [HoloDiscAppIcon: NSImage] = [:]
+    @ObservationIgnored private var thumbnailCache: [HoloDiscAppIcon: NSImage] = [:]
+    @ObservationIgnored private var previewCache: [String: NSImage] = [:]
+    @ObservationIgnored private var dockIconCache: [HoloDiscAppIcon: NSImage] = [:]
     private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
     private init() {
@@ -72,6 +72,7 @@ final class AppIconManager {
         UserDefaults.standard.set(icon.rawValue, forKey: Self.defaultsKey)
         HapticManager.shared.detent()
         applyCurrentIcon()
+        BurnLiveActivityController.shared.invalidateDockIconCache()
     }
 
     func applyCurrentIcon() {

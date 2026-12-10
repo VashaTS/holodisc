@@ -204,23 +204,13 @@ public enum HologramReviewRenderer {
 
     // MARK: Optical Diffraction Rendering
 
-    /// Smooth analytical CIE approximation mapping visible wavelength (380..720 nm) to linear sRGB.
+    /// Maps visible wavelength (380..720 nm) to linear sRGB using the same
+    /// Wyman–Sloan–Shirley CIE 1931 CMF (`BDOptics.cie1931` + `xyzToLinearSrgb`)
+    /// as the Metal bench renderer so AI review sheets match live preview colors.
     static func wavelengthRGB(_ nm: Double) -> (Double, Double, Double) {
         guard nm >= 380 && nm <= 720 else { return (0, 0, 0) }
-        let r: Double, g: Double, b: Double
-        switch nm {
-        case 380..<440: r = -(nm - 440) / 60; g = 0; b = 1
-        case 440..<490: r = 0; g = (nm - 440) / 50; b = 1
-        case 490..<510: r = 0; g = 1; b = -(nm - 510) / 20
-        case 510..<580: r = (nm - 510) / 70; g = 1; b = 0
-        case 580..<645: r = 1; g = -(nm - 645) / 65; b = 0
-        default: r = 1; g = 0; b = 0
-        }
-        let edge: Double
-        if nm < 420 { edge = 0.25 + 0.75 * (nm - 380) / 40 }
-        else if nm > 650 { edge = 0.25 + 0.75 * (720 - nm) / 70 }
-        else { edge = 1.0 }
-        return (pow(max(0, r * edge), 0.85), pow(max(0, g * edge), 0.85), pow(max(0, b * edge), 0.85))
+        let rgb = xyzToLinearSrgb(cie1931(nm))
+        return (max(0, rgb.x), max(0, rgb.y), max(0, rgb.z))
     }
 
     /// Evaluates one polar disc view at diffraction factor `d = sin(θ_i) + sin(θ_v)` into RGB8 bytes (`size × size × 3`).

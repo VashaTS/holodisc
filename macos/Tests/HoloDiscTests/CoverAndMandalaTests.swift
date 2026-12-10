@@ -214,7 +214,8 @@ struct CoverAndMandalaTests {
 
         let url = dir.appending(path: "Mandala.holodisc")
         let coverLayer = DiscLayer(name: "Mandala", content: .model3D(StarterModel.star.mesh),
-                                   rotationDeg: 45, fillMode: .cover, coverZoom: 1.65)
+                                   rotationDeg: 45, fillMode: .cover, coverZoom: 1.65,
+                                   coverOffsetXMm: 11.5, coverOffsetYMm: -7.25)
         let ringLayer = DiscLayer(name: "Badge", content: .model3D(StarterModel.crystal.mesh),
                                   radiusMm: 42, angleDeg: 90, scale: 36, fillMode: .ring, coverZoom: 1.0)
         let project = DiscProject(title: "COVER_TEST", layers: [coverLayer, ringLayer])
@@ -224,26 +225,48 @@ struct CoverAndMandalaTests {
         #expect(loaded == project)
         #expect(loaded.layers[0].fillMode == .cover)
         #expect(loaded.layers[0].coverZoom == 1.65)
+        #expect(loaded.layers[0].coverOffsetXMm == 11.5)
+        #expect(loaded.layers[0].coverOffsetYMm == -7.25)
         #expect(loaded.layers[1].fillMode == .ring)
         #expect(loaded.layers[1].scale == 36)
 
-        // Legacy project.json without `fillMode` or `coverZoom` decodes cleanly to `.ring` and `1.0`.
+        // Panning shifts the placed mesh centroid while keeping every vertex inside [24, 58] mm.
+        let centeredMesh = DiscLayer(name: "Centered", content: .model3D(StarterModel.star.mesh),
+                                     fillMode: .cover, coverZoom: 0.65).placedMesh()
+        let pannedMesh = DiscLayer(name: "Panned", content: .model3D(StarterModel.star.mesh),
+                                   fillMode: .cover, coverZoom: 0.65,
+                                   coverOffsetXMm: 14.0, coverOffsetYMm: -9.0).placedMesh()
+        let cMeanX = centeredMesh.positions.reduce(Float(0)) { $0 + $1.x } / Float(max(1, centeredMesh.positions.count))
+        let pMeanX = pannedMesh.positions.reduce(Float(0)) { $0 + $1.x } / Float(max(1, pannedMesh.positions.count))
+        #expect(pMeanX > cMeanX + 4.0)
+        for v in pannedMesh.positions {
+            let r = hypot(Double(v.x), Double(v.y))
+            #expect(r >= BD.innerRadiusMm - 0.15 && r <= BD.outerRadiusMm + 0.15)
+        }
+
+        // Legacy project.json without `fillMode`, `coverZoom`, or pan offsets decodes cleanly.
         let jsonURL = url.appending(path: "project.json")
         var json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: jsonURL)) as? [String: Any])
         var layersJSON = try #require(json["layers"] as? [[String: Any]])
         layersJSON[0].removeValue(forKey: "fillMode")
         layersJSON[0].removeValue(forKey: "coverZoom")
+        layersJSON[0].removeValue(forKey: "coverOffsetXMm")
+        layersJSON[0].removeValue(forKey: "coverOffsetYMm")
         // Unknown future fillMode & out-of-range coverZoom clamp safely.
         layersJSON[1]["fillMode"] = "futureMode"
         layersJSON[1]["coverZoom"] = 9.9
+        layersJSON[1]["coverOffsetXMm"] = 120.0
         json["layers"] = layersJSON
         try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys]).write(to: jsonURL)
 
         let legacy = try ProjectStore.load(from: url).project
         #expect(legacy.layers[0].fillMode == .ring)
         #expect(legacy.layers[0].coverZoom == 1.0)
+        #expect(legacy.layers[0].coverOffsetXMm == 0.0)
+        #expect(legacy.layers[0].coverOffsetYMm == 0.0)
         #expect(legacy.layers[1].fillMode == .ring)
         #expect(legacy.layers[1].coverZoom == DiscLayer.coverZoomRange.upperBound)
+        #expect(legacy.layers[1].coverOffsetXMm == DiscLayer.coverOffsetRange.upperBound)
     }
 
     // MARK: - Hole-Aware Mandala AI: ImageGenClient & DepthReliefBuilder

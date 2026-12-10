@@ -93,13 +93,36 @@ describe("multi-view projection", () => {
     expect(dense.crosstalk).toBeGreaterThan(0.9);
   });
 
-  it("puts the −1 conjugate across the hub with the same exit angle", () => {
-    const lobes = lobeGeometry(35, 0.894);
-    expect(lobes.plusOneDeg).not.toBeNull();
-    expect(lobes.minusOneDeg).toBeCloseTo(lobes.plusOneDeg!, 9);
-    expect(lobes.twinSeparationDeg).toBeCloseTo(0, 9);
-    expect(lobes.conjugateAzimuthOffsetDeg).toBe(180);
-    expect(lobes.plusOneDispersionDeg).toBeGreaterThan(5);
+  it("evaluates +1 and −1 orders from the same incident ray", () => {
+    const deg = 180 / Math.PI;
+    const q = 0.55 / 0.894;
+
+    // Normal incidence (90°): mirror-symmetric twins, |+1| === |-1|, separated by 2·asin(λ/Λ).
+    const normal = lobeGeometry(90, 0.894);
+    expect(normal.plusOneDeg).toBeCloseTo(Math.asin(q) * deg, 9);
+    expect(normal.minusOneDeg).toBeCloseTo(normal.plusOneDeg!, 9);
+    expect(Math.abs(normal.plusOneDeg! - normal.minusOneDeg!)).toBeCloseTo(0, 9);
+    expect(normal.twinSeparationDeg).toBeCloseTo(2 * normal.plusOneDeg!, 9);
+    expect(normal.plusOneClass).toBe("escaping");
+    expect(normal.minusOneClass).toBe("escaping");
+
+    // Steep off-axis incidence (80°): asymmetric orders with non-zero polar difference and twin separation.
+    const ui = -Math.cos((80 * Math.PI) / 180);
+    const steep = lobeGeometry(80, 0.894);
+    expect(steep.plusOneDeg).toBeCloseTo(Math.asin(ui + q) * deg, 9);
+    expect(steep.minusOneDeg).toBeCloseTo(Math.asin(q - ui) * deg, 9);
+    expect(Math.abs(steep.plusOneDeg! - steep.minusOneDeg!)).toBeGreaterThan(20);
+    expect(steep.twinSeparationDeg).toBeCloseTo((Math.asin(ui + q) + Math.asin(q - ui)) * deg, 9);
+
+    // Raking light (35°): +1 escapes, −1 is trapped in TIR.
+    const raking = lobeGeometry(35, 0.894);
+    expect(raking.plusOneDeg).toBeCloseTo(Math.asin(Math.cos((35 * Math.PI) / 180) - q) * deg, 9);
+    expect(raking.plusOneClass).toBe("escaping");
+    expect(raking.minusOneClass).toBe("tir_waveguide");
+    expect(raking.minusOneDeg).toBeNull();
+    expect(raking.twinSeparationDeg).toBeNull();
+    expect(raking.conjugateAzimuthOffsetDeg).toBe(180);
+    expect(raking.plusOneDispersionDeg).toBeGreaterThan(5);
   });
 
   it("rejects an inverted annulus", () => {

@@ -20,6 +20,7 @@ import {
   scramblerKeystreamBitwise,
   scramblerSeed,
   scramblerStep,
+  sectorKeystream,
   synthesizeWaveform,
   verifyInvertedSector,
 } from "./channel";
@@ -71,18 +72,26 @@ describe("scrambler", () => {
     expect(scramblerStep(s)).toBe(((s << 1) | fb) & 0xffff);
   });
 
-  it("table keystream equals the bit-serial reference for every frame of a cluster", () => {
+  it("table keystream equals the bit-serial reference and repeats per frame in a cluster", () => {
     for (const psn of [FIRST_LAYER0_PSN, FIRST_LAYER0_PSN + 1, FIRST_LAYER0_PSN + 31, FIRST_LAYER0_PSN + 32 * 777 + 5]) {
       expect(str(scramblerKeystream(psn, 2052))).toBe(str(scramblerKeystreamBitwise(psn, 2052)));
+      expect(str(sectorKeystream(psn))).toBe(str(scramblerKeystreamBitwise(psn, 2052)));
     }
-    expect(clusterKeystream(FIRST_LAYER0_PSN).length).toBe(2052 * 32);
+    const clusterKey = clusterKeystream(FIRST_LAYER0_PSN);
+    const frameKey = sectorKeystream(FIRST_LAYER0_PSN);
+    expect(clusterKey.length).toBe(2052 * 32);
+    expect(str(clusterKey.subarray(0, 2052))).toBe(str(frameKey));
+    expect(str(clusterKey.subarray(2052, 4104))).toBe(str(frameKey));
+    expect(str(clusterKey.subarray(31 * 2052, 32 * 2052))).toBe(str(frameKey));
   });
 
-  it("is an involution and differs between sectors", () => {
+  it("is an involution, resets per frame within a cluster, and differs between clusters", () => {
     const frame = buildDataFrame(new Uint8Array(2048).fill(0x33));
     const psn = FIRST_LAYER0_PSN + 42;
     expect(str(applyScrambler(applyScrambler(frame, psn), psn))).toBe(str(frame));
-    expect(str(scramblerKeystream(psn, 64))).not.toBe(str(scramblerKeystream(psn + 1, 64)));
+    // ISO/IEC 30190 §13.4 resets the LFSR at byte 0 of every data frame in a cluster.
+    expect(str(scramblerKeystream(psn, 2052))).toBe(str(scramblerKeystream(psn + 1, 2052)));
+    expect(str(scramblerKeystream(psn, 64))).not.toBe(str(scramblerKeystream(psn + 32, 64)));
   });
 
   it("inverts so the burner reproduces the target Q pattern verbatim", () => {

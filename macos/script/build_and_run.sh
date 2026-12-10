@@ -34,6 +34,7 @@ quit_running() {
 echo "▸ swift build -c $CONFIG"
 swift build --package-path "$ROOT_DIR" -c "$CONFIG" --product HoloDiscMac
 swift build --package-path "$ROOT_DIR" -c "$CONFIG" --product HoloDiscLiveActivity
+swift build --package-path "$ROOT_DIR" -c "$CONFIG" --product holodisc-mcp
 BIN_DIR="$(swift build --package-path "$ROOT_DIR" -c "$CONFIG" --show-bin-path)"
 
 quit_running
@@ -41,6 +42,9 @@ rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources" "$APP_BUNDLE/Contents/PlugIns"
 cp "$BIN_DIR/HoloDiscMac" "$APP_BINARY"
 chmod +x "$APP_BINARY"
+MCP_BINARY="$APP_BUNDLE/Contents/MacOS/holodisc-mcp"
+cp "$BIN_DIR/holodisc-mcp" "$MCP_BINARY"
+chmod +x "$MCP_BINARY"
 
 # Embed native macOS WidgetKit Live Activity extension (.appex)
 EXT_BUNDLE="$APP_BUNDLE/Contents/PlugIns/HoloDiscLiveActivity.appex"
@@ -157,6 +161,7 @@ PY
 # Host app stays unsandboxed (IOKit SCSITask authoring access needs an unsandboxed process);
 # the embedded WidgetKit Live Activity extension signs with App Sandbox enabled.
 echo "▸ codesign (ad-hoc)"
+codesign --force --sign - "$MCP_BINARY"
 codesign --force --sign - --entitlements "$WORK_DIR/live-activity.entitlements" "$EXT_BUNDLE"
 codesign --force --sign - "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE"

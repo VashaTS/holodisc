@@ -87,7 +87,10 @@ struct ZoetropeDecalSheetView: View {
         hasher.combine(previewMode == .staticGuides)
         hasher.combine(importRevision)
         if config.sourceKind == .activeProject {
-            hasher.combine(model.project)
+            hasher.combine(model.meshVersion)
+            hasher.combine(model.fieldVersion)
+            hasher.combine(model.project.title)
+            hasher.combine(model.project.layers.count)
         }
         return hasher.finalize()
     }

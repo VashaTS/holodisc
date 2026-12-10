@@ -7,6 +7,7 @@ let package = Package(
     products: [
         .executable(name: "HoloDiscMac", targets: ["HoloDiscMac"]),
         .executable(name: "HoloDiscLiveActivity", targets: ["HoloDiscLiveActivity"]),
+        .executable(name: "holodisc-mcp", targets: ["HoloDiscMCP"]),
         .library(name: "HoloDiscCore", targets: ["HoloDiscCore"]),
     ],
     dependencies: [
@@ -63,6 +64,10 @@ let package = Package(
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("WidgetKit"),
             ]
+        ),
+        .executableTarget(
+            name: "HoloDiscMCP",
+            dependencies: ["HoloDiscCore"]
         ),
         .testTarget(
             name: "HoloDiscTests",

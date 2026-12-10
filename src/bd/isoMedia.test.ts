@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyScrambler, buildDataFrame } from "./channel";
-import { readPathTable } from "./isoFs";
+import { decodeUcs2, JOLIET_MAX_NAME, readPathTable } from "./isoFs";
 import {
   autoFitClusters,
   buildIsoImage,
@@ -113,6 +113,7 @@ describe.each(["inner", "outer"] as const)("hybrid media image (%s)", (mediaPosi
     expect(image[16 * 2048]).toBe(1);
     expect(image[17 * 2048]).toBe(2);
     expect(Array.from(image.subarray(17 * 2048 + 88, 17 * 2048 + 91))).toEqual([0x25, 0x2f, 0x45]);
+    expect(decodeUcs2(image.subarray(17 * 2048 + 8, 17 * 2048 + 40)).trimEnd()).toBe("MACOS");
     expect(image[18 * 2048]).toBe(255);
     const iso = parseIso(image);
     expect(iso.volumeSpaceSize).toBe(clusters * 32);
@@ -249,6 +250,48 @@ describe("large directories and files", () => {
         { flags: 0x80, lba: plan.mediaFiles[0].lba, size: MAX_EXTENT_BYTES },
         { flags: 0, lba: plan.mediaFiles[0].lba + MAX_EXTENT_BYTES / 2048, size: size - MAX_EXTENT_BYTES },
       ]);
+    }
+  });
+
+  it("normalises Joliet names to NFC, caps at 64 UTF-16 units incl. ;1 without splitting surrogates, and handles standalone 0-byte files", () => {
+    const nfdName = "Cafe\u0301.txt";
+    const emojiTail = `${"a".repeat(57)}😀😀😀.txt`;
+    const media = [
+      mediaFromBytes(nfdName, Uint8Array.of(1), date),
+      mediaFromBytes(emojiTail, Uint8Array.of(2), date),
+    ];
+    const image = buildIsoImage({ mode: "calibration", clusters: 8, media, createdAt: date });
+    const iso = parseIso(image);
+    expect(iso.jolietFiles).toHaveLength(2);
+    const paths = iso.jolietFiles!.map((f) => f.path);
+    expect(paths).toContain("Café.txt");
+    const clipped = paths.find((p) => p !== "Café.txt")!;
+    // 64 UTF-16 units max including `;1` -> <= 62 units for the base+ext name.
+    expect(clipped.length).toBeLessThanOrEqual(JOLIET_MAX_NAME - 2);
+    // Must not contain any lone lead or trail surrogate.
+    for (let i = 0; i < clipped.length; i++) {
+      const c = clipped.charCodeAt(i);
+      if (c >= 0xd800 && c <= 0xdbff) {
+        const next = clipped.charCodeAt(i + 1);
+        expect(next).toBeGreaterThanOrEqual(0xdc00);
+        expect(next).toBeLessThanOrEqual(0xdfff);
+        i++;
+      } else {
+        expect(c < 0xdc00 || c > 0xdfff).toBe(true);
+      }
+    }
+
+    // Standalone 0-byte file in both inner and outer media positions gets a valid media sector.
+    for (const mediaPosition of ["inner", "outer"] as const) {
+      const emptyOnly = [mediaFromBytes("empty.dat", new Uint8Array(0), date)];
+      const plan = planIso({ mode: "calibration", clusters: 8, media: emptyOnly, mediaPosition });
+      expect(plan.mediaRegion!.clusterCount).toBe(1);
+      expect(plan.mediaRegion!.psnEnd).toBeGreaterThanOrEqual(plan.mediaRegion!.psnStart);
+      expect(plan.mediaFiles[0].sectors).toBe(1);
+      expect(plan.mediaFiles[0].lba).toBe(plan.mediaRegion!.firstLba);
+      const emptyImg = buildIsoImage({ mode: "calibration", clusters: 8, media: emptyOnly, mediaPosition, createdAt: date });
+      const parsed = parseIso(emptyImg);
+      expect(parsed.jolietFiles).toEqual([{ path: "empty.dat", lba: plan.mediaFiles[0].lba, size: 0 }]);
     }
   });
 });

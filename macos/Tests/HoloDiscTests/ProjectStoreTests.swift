@@ -565,6 +565,8 @@ struct ProjectStoreRoundTripTests {
         try stored("layer.symmetrySpacing") { $0.layers[0].symmetrySpacing = 0.65 }
         try stored("layer.fillMode") { $0.layers[0].fillMode = .cover }
         try stored("layer.coverZoom") { $0.layers[0].coverZoom = 1.75 }
+        try stored("layer.coverOffsetXMm") { $0.layers[0].coverOffsetXMm = 12.5 }
+        try stored("layer.coverOffsetYMm") { $0.layers[0].coverOffsetYMm = -8.25 }
         try stored("layer order") { $0.layers.swapAt(0, 2) }
         try stored("layer removed") { $0.layers.removeFirst() }
         try stored("layer duplicated") { $0.layers.append($0.layers[0]) }
@@ -612,7 +614,8 @@ struct ProjectStoreRoundTripTests {
                                         "spiralShearTrimDeg", "stereoProjectionMode", "stereoViewPreset", "title",
                                         "trimUnusedOuterMargin", "views"],
                 advice)
-        #expect(properties(project.layers[0]) == ["angleDeg", "carrierPeriodUm", "content", "coverZoom",
+        #expect(properties(project.layers[0]) == ["angleDeg", "carrierPeriodUm", "content", "coverOffsetXMm",
+                                                  "coverOffsetYMm", "coverZoom",
                                                   "curveAroundDisc", "curveStrength", "depthScale", "fillMode", "id",
                                                   "isVisible", "name", "pitch3DDeg", "radiusMm", "repeatCount",
                                                   "roll3DDeg", "rotationDeg", "scale", "spectralTint", "stereoViewMask",

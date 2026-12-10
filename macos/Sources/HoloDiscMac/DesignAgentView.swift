@@ -206,6 +206,7 @@ final class DesignAgentStudio {
             meshy3D: model.meshy.credentialSource != .missing
         )
 
+        let docToken = model.currentDocumentToken
         planTask?.cancel()
         planTask = Task {
             defer {
@@ -252,6 +253,7 @@ final class DesignAgentStudio {
                     await MainActor.run { self.streamedCharacters += delta.count }
                 }
                 try Task.checkCancellation()
+                guard model.currentDocumentToken == docToken else { return }
                 geminiSource = GeminiCredentialStore.shared.cachedSource
                 let report = model.applyDesignPlan(turn.plan)
                 appendHistory(user: raw, assistant: turn.plan.historyJSON(engineNotes: report.warnings))
@@ -346,6 +348,7 @@ final class DesignAgentStudio {
     private func startJob(entryID: UUID, request: DeferredAssetRequest, model: StudioModel) {
         jobTasks[request.id]?.cancel()
         let client = makeClient(model: model)
+        let docToken = model.currentDocumentToken
         updateJob(request.id, state: .running(initialStage(for: request)))
 
         jobTasks[request.id] = Task {
@@ -355,6 +358,10 @@ final class DesignAgentStudio {
                 case .depth3D(let depthRequest):
                     let content = try await client.generateDepth3D(depthRequest)
                     try Task.checkCancellation()
+                    guard model.currentDocumentToken == docToken else {
+                        updateJob(request.id, state: .failed("Project switched before asset finished"))
+                        return
+                    }
                     model.fulfillDeferredAsset(request, content: content)
                 case .meshy3D(let meshyRequest):
                     let (loaded, _) = try await client.generateMeshy3D(meshyRequest) { progress in
@@ -363,10 +370,18 @@ final class DesignAgentStudio {
                         }
                     }
                     try Task.checkCancellation()
+                    guard model.currentDocumentToken == docToken else {
+                        updateJob(request.id, state: .failed("Project switched before asset finished"))
+                        return
+                    }
                     model.fulfillDeferredAsset(request, content: loaded)
                 case .prismLayers(let prismRequest):
                     let layers = try await client.generatePrismLayers(prismRequest)
                     try Task.checkCancellation()
+                    guard model.currentDocumentToken == docToken else {
+                        updateJob(request.id, state: .failed("Project switched before asset finished"))
+                        return
+                    }
                     model.fulfillPrismLayers(prismRequest, layers: layers)
                 }
                 updateJob(request.id, state: .done)

@@ -25,6 +25,38 @@ public struct TriangleMesh: Sendable, Hashable {
     public var triangleCount: Int { indices.count / 3 }
     public var isEmpty: Bool { indices.isEmpty }
 
+    /// Fast deterministic 64-bit FNV-1a digest over all positions and indices in 64-bit
+    /// chunks so any interior vertex or index edit invalidates `PlacedMeshCache` cleanly.
+    var contentDigest: UInt64 {
+        var h: UInt64 = 14_695_981_039_346_656_037
+        @inline(__always) func mix(_ v: UInt64) {
+            h ^= v
+            h &*= 1_099_511_628_211
+        }
+        mix(UInt64(bitPattern: Int64(positions.count)))
+        mix(UInt64(bitPattern: Int64(indices.count)))
+        mix(UInt64(bitPattern: Int64(normals.count)))
+        positions.withUnsafeBufferPointer { buf in
+            for i in 0..<buf.count {
+                let p = buf[i]
+                mix(UInt64(p.x.bitPattern) ^ (UInt64(p.y.bitPattern) << 32))
+                mix(UInt64(p.z.bitPattern))
+            }
+        }
+        indices.withUnsafeBytes { raw in
+            let words = raw.count / 8
+            if let base = raw.baseAddress {
+                for w in 0..<words {
+                    mix(base.loadUnaligned(fromByteOffset: w * 8, as: UInt64.self))
+                }
+                if raw.count % 8 >= 4 {
+                    mix(UInt64(base.loadUnaligned(fromByteOffset: words * 8, as: UInt32.self)))
+                }
+            }
+        }
+        return h
+    }
+
     public var bounds: (min: SIMD3<Float>, max: SIMD3<Float>) {
         guard var lo = positions.first else { return (.zero, .zero) }
         var hi = lo
@@ -134,23 +166,59 @@ public struct TriangleMesh: Sendable, Hashable {
 
     /// Rotates a normalized mesh by Euler angles (Yaw / Pitch / Roll), discards triangles whose
     /// centroid lies outside `crop`, compacts vertices, and re-normalizes into `[-1, 1]^3`.
+    /// Intrinsic Z (roll) * X (pitch) * Y (yaw) 3x3 rotation matching `MultiviewProjector` layer orientation.
+    public static func eulerRotationMatrix(yawDeg: Double, pitchDeg: Double, rollDeg: Double) -> simd_float3x3 {
+        let yr = Float(yawDeg * .pi / 180.0)
+        let pr = Float(pitchDeg * .pi / 180.0)
+        let rr = Float(rollDeg * .pi / 180.0)
+        let cy = cos(yr), sy = sin(yr)
+        let cp = cos(pr), sp = sin(pr)
+        let cr = cos(rr), sr = sin(rr)
+
+        let rotY = simd_float3x3(columns: (
+            SIMD3(cy, 0, -sy),
+            SIMD3(0, 1, 0),
+            SIMD3(sy, 0, cy)
+        ))
+        let rotX = simd_float3x3(columns: (
+            SIMD3(1, 0, 0),
+            SIMD3(0, cp, sp),
+            SIMD3(0, -sp, cp)
+        ))
+        let rotZ = simd_float3x3(columns: (
+            SIMD3(cr, sr, 0),
+            SIMD3(-sr, cr, 0),
+            SIMD3(0, 0, 1)
+        ))
+        return rotZ * rotX * rotY
+    }
+
+    /// 4x4 homogeneous version of `eulerRotationMatrix(yawDeg:pitchDeg:rollDeg:)`.
+    public static func eulerRotation4x4(yawDeg: Double, pitchDeg: Double, rollDeg: Double) -> simd_float4x4 {
+        simd_float4x4.rotationZ(Float(rollDeg * .pi / 180))
+            * simd_float4x4.rotationX(Float(pitchDeg * .pi / 180))
+            * simd_float4x4.rotationY(Float(yawDeg * .pi / 180))
+    }
+
     public func cropped(
         yawDeg: Double = 0,
         pitchDeg: Double = 0,
         rollDeg: Double = 0,
-        crop: SplatCropBox
+        crop: SplatCropBox,
+        masks: [SplatPrepMaskOp] = []
     ) -> TriangleMesh {
         guard !positions.isEmpty, !indices.isEmpty else { return self }
         let base = normalized()
         let hasRot = abs(yawDeg) > 1e-4 || abs(pitchDeg) > 1e-4 || abs(rollDeg) > 1e-4
         let rot = hasRot
-            ? GaussianSplatImporter.eulerRotationMatrix(yawDeg: yawDeg, pitchDeg: pitchDeg, rollDeg: rollDeg)
+            ? TriangleMesh.eulerRotationMatrix(yawDeg: yawDeg, pitchDeg: pitchDeg, rollDeg: rollDeg)
             : matrix_identity_float3x3
         let rotPos = hasRot ? base.positions.map { rot * $0 } : base.positions
         let hasNorms = base.normals.count == base.positions.count
         let rotNorms = hasNorms ? (hasRot ? base.normals.map { simd_normalize(rot * $0) } : base.normals) : []
 
-        if crop.isFull {
+        let compiledMasks = SplatPrepMaskOp.compile(masks)
+        if crop.isFull && compiledMasks.isEmpty {
             return TriangleMesh(positions: rotPos, normals: rotNorms, indices: base.indices).normalized()
         }
 
@@ -176,7 +244,7 @@ public struct TriangleMesh: Sendable, Hashable {
         while t + 2 < base.indices.count {
             let ia = Int(base.indices[t]), ib = Int(base.indices[t + 1]), ic = Int(base.indices[t + 2])
             let centroid = (rotPos[ia] + rotPos[ib] + rotPos[ic]) * (1.0 / 3.0)
-            if crop.contains(centroid) {
+            if crop.contains(centroid) && SplatPrepMaskOp.keeps(centroid, compiled: compiledMasks) {
                 newIdx.append(emitVertex(ia))
                 newIdx.append(emitVertex(ib))
                 newIdx.append(emitVertex(ic))

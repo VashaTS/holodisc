@@ -180,6 +180,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated {
             let model = StudioModel.shared
+            if model.isBurnActive, model.burnedDrive?.isVirtual == false {
+                let burnAlert = NSAlert()
+                burnAlert.alertStyle = .critical
+                burnAlert.messageText = "A Blu-ray disc is currently burning."
+                burnAlert.informativeText = "Quitting HoloDisc before the burn finishes will abort the laser write and permanently ruin this disc."
+                burnAlert.addButton(withTitle: "Keep Burning")
+                burnAlert.addButton(withTitle: "Cancel Burn & Quit")
+                guard burnAlert.runModal() == .alertSecondButtonReturn else {
+                    return .terminateCancel
+                }
+                _ = model.saveNowSync()
+                model.cancelBurn()
+                Task { @MainActor in
+                    // Give the optical burner a brief window to flush cache cleanly before quitting.
+                    for _ in 0..<25 where model.isBurnActive {
+                        try? await Task.sleep(for: .milliseconds(120))
+                    }
+                    NSApp.reply(toApplicationShouldTerminate: true)
+                }
+                return .terminateLater
+            }
             guard !model.saveNowSync() else { return .terminateNow }
             let alert = NSAlert()
             alert.alertStyle = .warning

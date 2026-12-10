@@ -208,7 +208,7 @@ function sanitizeVolumeId(id: string): string {
 
 function jolietVolumeName(id: string): string {
   // eslint-disable-next-line no-control-regex
-  return id.replace(/[*/:;?\\\u0000-\u001f]/g, "_").slice(0, 16);
+  return id.normalize("NFC").replace(/[*/:;?\\\u0000-\u001f]/g, "_").slice(0, 16);
 }
 
 interface MediaLayout {
@@ -691,8 +691,8 @@ export function buildBurnCommands(isoFilename: string, drivePath: string): BurnC
       "Hitachi-LG HL-DT-ST BU40N drive (e.g. Buffalo BRXL-PT6U3-BKE; use a powered USB hub or Boost power cable if the low-power LED triggers) or a legacy Pioneer BDR drive (BDR-XD / S12 / 212, discontinued Apr 2025)",
       "25 GB single-layer BD-R HTL media (Verbatim MKM or Maxell BR25PPLWPB.10S RITEK HTL), unformatted",
       "Single-session DAO write with no spare areas (LBA 0 → PSN 0x00100000) at 2×–4×",
-      "On Apple Silicon macOS: pass the USB drive into an ARM64 Linux VM (UTM / QEMU) and burn /dev/sr0 with xorriso / cdrskin (native macOS libburn lacks an IOKit SCSI backend), or burn on Linux / Windows (ImgBurn / DiscImageStudio with Defect Management disabled)",
-      "Quit Finder burn prompts and eject other optical media before VM / drive passthrough",
+      "On macOS: burn directly in HoloDisc for macOS via native IOKit SCSI; on Linux burn /dev/sr0 with xorriso / cdrskin, or on Windows use ImgBurn / DiscImageStudio with Defect Management disabled",
+      "Quit Finder burn prompts and eject other optical media before burning",
     ],
     warnings: [
       "Do not use Finder burn (it wraps the .iso inside a filesystem instead of writing raw sequential sectors), hdiutil burn or drutil: they cannot keep BD-R defect management off",

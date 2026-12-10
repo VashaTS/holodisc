@@ -270,6 +270,11 @@ private struct SavedThumbnail: View {
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairlineSubtle, lineWidth: 0.75))
         .animation(.easeOut(duration: 0.16), value: resolved != nil)
         .accessibilityHidden(true)
+        .task(id: meshAsset?.id) {
+            if let meshAsset {
+                SavedMeshThumbnailStore.shared.requestThumbnail(for: meshAsset)
+            }
+        }
         .task(id: url) {
             guard let url else { return }
             let decoded = await Task.detached(priority: .utility) {

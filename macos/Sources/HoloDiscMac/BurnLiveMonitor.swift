@@ -128,6 +128,12 @@ final class BurnLiveActivityController {
 
     // MARK: - Burn Lifecycle Hooks
 
+    /// Clears the cached base Dock icon so subsequent burn progress badges use
+    /// the newly selected App Icon from Settings.
+    func invalidateDockIconCache() {
+        dockTileImageBase = nil
+    }
+
     func beginBurn(
         projectTitle: String,
         driveName: String,

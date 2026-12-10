@@ -391,13 +391,7 @@ public struct HybridISOWriter: Sendable {
             guard media.sizeBytes >= 0 else {
                 throw HybridISOError.invalidMediaFile("“\(media.discPath)” has a negative byte size")
             }
-            let lowerPath = media.url.standardizedFileURL.path.lowercased()
-            let blocked = [
-                "/.ssh/", "/.aws/", "/.gnupg/", "/.kube/", "/.config/gh/",
-                "/library/keychains/", "/library/application support/holodisc/credentials.json",
-                "/etc/passwd", "/etc/shadow", "/etc/sudoers", "/private/etc/",
-            ]
-            if blocked.contains(where: { lowerPath.contains($0) }) {
+            if MediaPathGuard.isSensitiveURL(media.url) {
                 throw HybridISOError.invalidMediaFile("“\(media.discPath)” points to a restricted credential or system file")
             }
         }
@@ -1595,6 +1589,9 @@ final class ParallelClusterPipeline: @unchecked Sendable {
         let file = writer.project.mediaFiles[m.index]
         if openIndex != m.index {
             try handle?.close()
+            if MediaPathGuard.isSensitiveURL(file.url) {
+                throw HybridISOError.invalidMediaFile("“\(file.discPath)” points to a restricted credential or system file")
+            }
             let attrs = try FileManager.default.attributesOfItem(atPath: file.url.path)
             if (attrs[.type] as? FileAttributeType) != .typeRegular {
                 throw HybridISOError.invalidMediaFile("“\(file.url.lastPathComponent)” is not a regular file")

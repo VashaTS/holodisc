@@ -188,7 +188,7 @@ function printBands(plan: IsoPlan): void {
 
 function printBurn(out: string, drive: string): void {
   const burn = buildBurnCommands(out, drive);
-  console.log("  Burn (Linux / UTM Linux VM on macOS):");
+  console.log("  Burn (HoloDisc for macOS via native IOKit SCSI, or Linux xorriso / cdrskin):");
   console.log(`    ${burn.findDrive}`);
   console.log(`    ${burn.xorriso}`);
   console.log(`    ${burn.cdrskin}`);

@@ -1,5 +1,6 @@
 import CSCSIBurner
 import Foundation
+import os
 
 // MARK: - Drives
 
@@ -613,10 +614,13 @@ public enum BurnSource: Sendable {
 /// exclusive SCSI interface at the same time. A burn or eject first cancels
 /// any probe still running and then waits its turn behind it.
 public actor OpticalBurner {
+    /// Dedicated serial GCD queue for blocking SCSI/IOKit/sleep operations so
+    /// Swift Concurrency's cooperative thread pool is never starved during probes or burns.
+    private let ioQueue = DispatchQueue(label: "org.holodisc.optical-burner", qos: .userInitiated)
     /// Completion of the most recently queued drive operation.
     private var tail: Task<Void, Never>?
     private var probeTasks: [UUID: Task<DiscProbe, Error>] = [:]
-    private var burnTasks: [UUID: Task<Void, Error>] = [:]
+    private var burnTasks: [UUID: Task<(log: [[UInt8]], bytes: Int64)?, Error>] = [:]
     public private(set) var lastDryRunLog: [[UInt8]] = []
     public private(set) var lastDryRunBytes: Int64 = 0
 
@@ -649,15 +653,44 @@ public actor OpticalBurner {
         drive.isVirtual ? VirtualBurnerTransport(simulatedMBs: simulatedMBs) : try IOKitTransport(entryID: drive.id)
     }
 
-    /// Queue `work` behind every drive operation issued so far. A cancelled
-    /// link still waits its turn, so order (and exclusive access) holds.
-    private func enqueue<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) -> Task<T, Error> {
+    /// Thread-safe cancellation flag bridged from Swift Task cancellation into
+    /// blocking `ioQueue` work (since GCD threads do not carry Task context).
+    private final class CancelFlag: Sendable {
+        private let state = OSAllocatedUnfairLock(initialState: false)
+        var isCancelled: Bool { state.withLock { $0 } }
+        func cancel() { state.withLock { $0 = true } }
+    }
+
+    /// Queue `work` behind every drive operation issued so far, running the
+    /// blocking SCSI / IOKit / sleep work on `ioQueue` rather than Swift's
+    /// cooperative thread pool. A cancelled link still waits its turn so
+    /// exclusive drive access holds.
+    private func enqueue<T: Sendable>(_ work: @escaping @Sendable (_ isCancelled: @escaping @Sendable () -> Bool) throws -> T) -> Task<T, Error> {
         let previous = tail
-        let task = Task.detached(priority: .userInitiated) {
+        let queue = ioQueue
+        let task = Task<T, Error>(priority: .userInitiated) {
             await previous?.value
-            return try await work()
+            try Task.checkCancellation()
+            let flag = CancelFlag()
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    queue.async {
+                        if flag.isCancelled {
+                            continuation.resume(throwing: BurnError.cancelled)
+                            return
+                        }
+                        do {
+                            continuation.resume(returning: try work { flag.isCancelled })
+                        } catch {
+                            continuation.resume(throwing: error)
+                        }
+                    }
+                }
+            } onCancel: {
+                flag.cancel()
+            }
         }
-        tail = Task.detached(priority: .userInitiated) { _ = await task.result }
+        tail = Task(priority: .userInitiated) { _ = await task.result }
         return task
     }
 
@@ -673,22 +706,26 @@ public actor OpticalBurner {
     /// or eject takes the drive, or the calling task is cancelled.
     public func probe(_ drive: OpticalDrive) async throws -> DiscProbe {
         let id = UUID()
-        let task: Task<DiscProbe, Error> = enqueue {
-            try Task.checkCancellation()
+        let task: Task<DiscProbe, Error> = enqueue { isCancelled in
+            if isCancelled() { throw BurnError.cancelled }
             let transport = try Self.makeTransport(drive, simulatedMBs: nil)
             defer { transport.close() }
             do {
-                return try BurnSession(transport: transport).probe(cancellable: true)
+                return try BurnSession(transport: transport, isCancelled: isCancelled).probe(cancellable: true)
             } catch BurnError.cancelled {
                 throw CancellationError()
             }
         }
         probeTasks[id] = task
         defer { probeTasks[id] = nil }
-        return try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
+        do {
+            return try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+            }
+        } catch BurnError.cancelled {
+            throw CancellationError()
         }
     }
 
@@ -701,18 +738,18 @@ public actor OpticalBurner {
         cancelProbes()
         let (stream, continuation) = AsyncStream<BurnProgress>.makeStream(bufferingPolicy: .bufferingNewest(64))
         let id = UUID()
-        let work: Task<Void, Error> = enqueue { [weak self] in
+        let ioTask: Task<(log: [[UInt8]], bytes: Int64)?, Error> = enqueue { isCancelled in
             var last: BurnProgress?
             var dryRun: (log: [[UInt8]], bytes: Int64)?
             do {
-                if Task.isCancelled { throw BurnError.cancelled }
+                if isCancelled() { throw BurnError.cancelled }
                 try source.validatedClusterCount()
                 let transport = try Self.makeTransport(drive, simulatedMBs: simulatedMBs)
                 defer {
                     if let v = transport as? VirtualBurnerTransport { dryRun = (v.log, v.bytesWritten) }
                     transport.close()
                 }
-                try BurnSession(transport: transport).run(source: source, speed: speed) {
+                try BurnSession(transport: transport, isCancelled: isCancelled).run(source: source, speed: speed) {
                     last = $0
                     continuation.yield($0)
                 }
@@ -720,7 +757,7 @@ public actor OpticalBurner {
                 // The session reports its own failure with the progress it
                 // reached; only failures outside it need a terminal event.
                 if last?.stage.isTerminal != true {
-                    let cancelled = (error as? BurnError) == .cancelled
+                    let cancelled = (error as? BurnError) == .cancelled || error is CancellationError
                     continuation.yield(BurnProgress(
                         stage: cancelled ? .cancelled : .failed(error.localizedDescription),
                         clustersWritten: last?.clustersWritten ?? 0, totalClusters: source.totalClusters,
@@ -728,13 +765,30 @@ public actor OpticalBurner {
                         usedWrite10Fallback: last?.usedWrite10Fallback ?? false))
                 }
             }
-            if let dryRun { await self?.recordDryRun(log: dryRun.log, bytes: dryRun.bytes) }
+            return dryRun
+        }
+        let lifecycle = Task<Void, Error> { [weak self] in
+            do {
+                let dryRun = try await ioTask.value
+                if let dryRun { await self?.recordDryRun(log: dryRun.log, bytes: dryRun.bytes) }
+            } catch {
+                // `ioTask` cancelled or failed before `work` started on `ioQueue`.
+                let cancelled = (error as? BurnError) == .cancelled || error is CancellationError
+                continuation.yield(BurnProgress(
+                    stage: cancelled ? .cancelled : .failed(error.localizedDescription),
+                    clustersWritten: 0, totalClusters: source.totalClusters,
+                    throughputMBs: 0, radiusMm: BD.innerRadiusMm,
+                    usedWrite10Fallback: false))
+            }
             await self?.burnFinished(id)
             continuation.finish()
         }
-        burnTasks[id] = work
+        burnTasks[id] = ioTask
         continuation.onTermination = { @Sendable reason in
-            if case .cancelled = reason { work.cancel() }
+            if case .cancelled = reason {
+                ioTask.cancel()
+                lifecycle.cancel()
+            }
         }
         return stream
     }
@@ -752,7 +806,7 @@ public actor OpticalBurner {
     /// in progress; cancels a probe. See `ejectPhysical` for the fallbacks.
     public func eject(_ drive: OpticalDrive) async throws {
         cancelProbes()
-        let task: Task<[[UInt8]]?, Error> = enqueue {
+        let task: Task<[[UInt8]]?, Error> = enqueue { _ in
             guard drive.isVirtual else {
                 try Self.ejectPhysical(drive)
                 return nil
@@ -862,6 +916,8 @@ public actor OpticalBurner {
 /// One burn/probe conversation with a drive (confined to the burn task).
 struct BurnSession {
     let transport: MMCTransport
+    /// Cancellation check bridged from Swift Task into `ioQueue` (defaults to `Task.isCancelled` for direct callers/tests).
+    var isCancelled: @Sendable () -> Bool = { Task.isCancelled }
     /// Pause between retries and TEST UNIT READY polls.
     var pollInterval: TimeInterval = 0.25
     /// Maximum contiguous clusters packed into a single SCSI WRITE CDB
@@ -887,7 +943,7 @@ struct BurnSession {
                          cancellable: Bool = false) throws -> SCSIResult {
         var attempt = 0
         while true {
-            if cancellable, Task.isCancelled { throw BurnError.cancelled }
+            if cancellable, isCancelled() { throw BurnError.cancelled }
             let r = transport.execute(cdb, direction: direction, buffer: buffer, timeoutMs: timeout)
             if r.ok { return r }
             guard attempt < retries, let s = r.sense,
@@ -1069,7 +1125,7 @@ struct BurnSession {
         guard Int(probe.freeBlocks) >= sectors else {
             throw BurnError.insufficientSpace(needed: sectors, free: Int(probe.freeBlocks))
         }
-        if Task.isCancelled { throw BurnError.cancelled }
+        if isCancelled() { throw BurnError.cancelled }
 
         // Optional commands may only be skipped when the drive says it does
         // not implement them. Any other failure stops here, disc untouched.
@@ -1083,7 +1139,7 @@ struct BurnSession {
                                         timeout: Self.shortTimeout, pollDeadlineSeconds: 60,
                                         skipIf: { $0.isUnsupportedCommand })
         }
-        if Task.isCancelled { throw BurnError.cancelled }
+        if isCancelled() { throw BurnError.cancelled }
 
         progress.stage = .calibrating
         emit(progress)
@@ -1101,7 +1157,7 @@ struct BurnSession {
         var lastEmit = -TimeInterval.infinity
         var lba: UInt32 = 0
         try forEachClusterBatch(source, limit: total, maxBatchClusters: { batchSize }) { raw, batchCount in
-            if Task.isCancelled {
+            if isCancelled() {
                 // Let the drive land what it already took; the disc stays open.
                 if progress.clustersWritten > 0 {
                     _ = try? runOnceAndPollReady("SYNCHRONIZE CACHE", MMCCDB.synchronizeCache(), timeout: Self.longTimeout,
@@ -1206,7 +1262,7 @@ struct BurnSession {
         }
         writeBatchClusters = 1
         for i in 0..<batchCount {
-            if i > 0, Task.isCancelled {
+            if i > 0, isCancelled() {
                 if progress.clustersWritten > 0 {
                     _ = try? runOnceAndPollReady("SYNCHRONIZE CACHE", MMCCDB.synchronizeCache(),
                                                  timeout: Self.longTimeout, pollDeadlineSeconds: 120)

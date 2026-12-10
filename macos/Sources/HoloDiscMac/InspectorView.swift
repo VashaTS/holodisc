@@ -396,6 +396,28 @@ struct DesignInspector: View {
                 )
             }
             if isCover {
+                CoverPanPad(
+                    offsetX: layer.coverOffsetXMm,
+                    offsetY: layer.coverOffsetYMm,
+                    range: DiscLayer.coverOffsetRange,
+                    snapEnabled: model.snapEnabled
+                )
+                InstrumentSlider(
+                    label: "Offset X",
+                    value: layer.coverOffsetXMm,
+                    range: DiscLayer.coverOffsetRange,
+                    defaultValue: 0
+                ) {
+                    String(format: "%+.1f mm", $0)
+                }
+                InstrumentSlider(
+                    label: "Offset Y",
+                    value: layer.coverOffsetYMm,
+                    range: DiscLayer.coverOffsetRange,
+                    defaultValue: 0
+                ) {
+                    String(format: "%+.1f mm", $0)
+                }
                 InstrumentSlider(
                     label: "Zoom",
                     value: layer.coverZoom,
@@ -1957,5 +1979,131 @@ private struct CountPresetPill: View {
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// Interactive circular 2D pan pad for Full Disc (`.cover`) placement: drag to pan
+/// the artwork across the disc in X/Y mm, double-click or click the hover reset icon to recenter.
+private struct CoverPanPad: View {
+    @Binding var offsetX: Double
+    @Binding var offsetY: Double
+    let range: ClosedRange<Double>
+    let snapEnabled: Bool
+
+    @State private var hovered = false
+
+    private var isCentered: Bool {
+        abs(offsetX) < 0.05 && abs(offsetY) < 0.05
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text("Position")
+                    .font(Theme.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(String(format: "%+.1f, %+.1f mm", offsetX, offsetY))
+                    .font(Theme.mono)
+                    .foregroundStyle(isCentered ? Color.secondary : Color.primary)
+                if !isCentered && hovered {
+                    Button {
+                        HapticManager.shared.detent()
+                        offsetX = 0
+                        offsetY = 0
+                    } label: {
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Reset Position")
+                }
+            }
+
+            GeometryReader { geo in
+                let padSize = min(geo.size.width, geo.size.height)
+                let radius = padSize * 0.5
+                let maxMm = max(1.0, range.upperBound)
+                let normX = CGFloat(offsetX / maxMm)
+                let normY = CGFloat(-offsetY / maxMm)
+                let dotX = geo.size.width * 0.5 + normX * (radius - 10)
+                let dotY = geo.size.height * 0.5 + normY * (radius - 10)
+
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Theme.surfaceSubtle)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(hovered ? Theme.lineStrong : Theme.hairline, lineWidth: 0.75)
+                        )
+
+                    // Outer disc rim & center hub guide rings
+                    Circle()
+                        .strokeBorder(Theme.hairline, lineWidth: 0.75)
+                        .frame(width: padSize - 12, height: padSize - 12)
+                    Circle()
+                        .strokeBorder(Theme.hairlineSubtle, style: StrokeStyle(lineWidth: 0.75, dash: [3, 3]))
+                        .frame(width: (padSize - 12) * 0.41, height: (padSize - 12) * 0.41)
+
+                    // Center crosshairs
+                    Path { p in
+                        p.move(to: CGPoint(x: geo.size.width * 0.5, y: 8))
+                        p.addLine(to: CGPoint(x: geo.size.width * 0.5, y: geo.size.height - 8))
+                        p.move(to: CGPoint(x: 8, y: geo.size.height * 0.5))
+                        p.addLine(to: CGPoint(x: geo.size.width - 8, y: geo.size.height * 0.5))
+                    }
+                    .stroke(Theme.hairlineSubtle, lineWidth: 0.75)
+
+                    // Offset tether from spindle center to puck
+                    if !isCentered {
+                        Path { p in
+                            p.move(to: CGPoint(x: geo.size.width * 0.5, y: geo.size.height * 0.5))
+                            p.addLine(to: CGPoint(x: dotX, y: dotY))
+                        }
+                        .stroke(Theme.accent.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                    }
+
+                    // Draggable position puck
+                    Circle()
+                        .fill(Theme.accent)
+                        .frame(width: 10, height: 10)
+                        .overlay(Circle().strokeBorder(Color.white.opacity(0.85), lineWidth: 1.5))
+                        .shadow(color: Theme.accent.opacity(0.35), radius: 3)
+                        .position(x: dotX, y: dotY)
+                }
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            let cx = geo.size.width * 0.5
+                            let cy = geo.size.height * 0.5
+                            let span = max(1, radius - 10)
+                            var nx = Double((value.location.x - cx) / span) * maxMm
+                            var ny = Double(-(value.location.y - cy) / span) * maxMm
+                            nx = min(range.upperBound, max(range.lowerBound, nx))
+                            ny = min(range.upperBound, max(range.lowerBound, ny))
+                            if snapEnabled {
+                                let wasZeroX = abs(offsetX) < 1e-6
+                                let wasZeroY = abs(offsetY) < 1e-6
+                                if abs(nx) <= 2.0 { nx = 0 }
+                                if abs(ny) <= 2.0 { ny = 0 }
+                                if (nx == 0 && !wasZeroX) || (ny == 0 && !wasZeroY) {
+                                    HapticManager.shared.alignment(throttled: true)
+                                }
+                            }
+                            offsetX = nx
+                            offsetY = ny
+                        }
+                )
+                .onTapGesture(count: 2) {
+                    HapticManager.shared.detent()
+                    offsetX = 0
+                    offsetY = 0
+                }
+            }
+            .frame(height: 112)
+        }
+        .onHover { hovered = $0 }
     }
 }

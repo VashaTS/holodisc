@@ -66,10 +66,35 @@ private enum SplatDetailPreset: Int, CaseIterable, Identifiable {
     }
 }
 
+private enum PrepCanvasTool: String, CaseIterable, Identifiable {
+    case orbitView = "Orbit"
+    case rotateModel = "Rotate"
+    case marquee = "Marquee"
+    case brush = "Brush"
+
+    var id: String { rawValue }
+
+    var symbol: String {
+        switch self {
+        case .orbitView: "camera.rotate"
+        case .rotateModel: "rotate.3d"
+        case .marquee: "rectangle.dashed"
+        case .brush: "eraser"
+        }
+    }
+}
+
+private enum MarqueeAction: String, CaseIterable, Identifiable {
+    case keep = "Keep Inside"
+    case erase = "Erase Inside"
+    var id: String { rawValue }
+}
+
 /// Interactive `.ply` / `.splat` & 3D mesh orientation + crop preparation sheet.
-/// Lets the user straighten upside-down captures, orbit by dragging, slice away
-/// room floors/walls/floaters with a live 3D crop wireframe, and drop a clean
-/// centered hologram onto the disc.
+/// Lets the user orbit the view camera around the model & 3D crop box, straighten
+/// upside-down captures, marquee-crop or brush-erase background floaters from any
+/// angle, slice away room floors/walls with a live 3D crop wireframe, and drop a
+/// clean centered hologram onto the disc.
 struct SplatImportPrepSheet: View {
     @Bindable var model: StudioModel
     let session: SplatPrepSession
@@ -78,6 +103,18 @@ struct SplatImportPrepSheet: View {
     @State private var yawDeg: Double = 0
     @State private var pitchDeg: Double = 0
     @State private var rollDeg: Double = 0
+
+    /// Preview camera orbit angles (orbits around BOTH the model and 3D crop box).
+    @State private var camYawDeg: Double = 24
+    @State private var camPitchDeg: Double = 16
+
+    @State private var activeTool: PrepCanvasTool = .orbitView
+    @State private var marqueeAction: MarqueeAction = .keep
+    @State private var brushRadiusNorm: Double = 0.14
+    @State private var masks: [SplatPrepMaskOp] = []
+    @State private var activeMarqueeRect: CGRect?
+    @State private var activeBrushPoints: [SIMD2<Float>] = []
+    @State private var pointerLocation: CGPoint?
 
     @State private var minX: Double = -1.0
     @State private var maxX: Double = 1.0
@@ -108,16 +145,30 @@ struct SplatImportPrepSheet: View {
         )
     }
 
+    private var effectiveMasks: [SplatPrepMaskOp] {
+        guard !activeBrushPoints.isEmpty else { return masks }
+        return masks + [
+            .brushErase(
+                points: activeBrushPoints,
+                radius: Float(brushRadiusNorm),
+                camYawDeg: camYawDeg,
+                camPitchDeg: camPitchDeg
+            )
+        ]
+    }
+
     private var keptSampleCount: Int {
         guard !samples.isEmpty else { return 0 }
         let rot = GaussianSplatImporter.eulerRotationMatrix(yawDeg: yawDeg, pitchDeg: pitchDeg, rollDeg: rollDeg)
         let crop = currentCrop
+        let compiled = SplatPrepMaskOp.compile(effectiveMasks)
         let minOp = Float(minOpacity)
         let isSplat = session.isSplatSource
         var kept = 0
         for s in samples {
             if isSplat && s.opacity < minOp { continue }
-            if crop.contains(rot * s.position) { kept += 1 }
+            let pRot = rot * s.position
+            if crop.contains(pRot) && SplatPrepMaskOp.keeps(pRot, compiled: compiled) { kept += 1 }
         }
         return kept
     }
@@ -125,6 +176,7 @@ struct SplatImportPrepSheet: View {
     private var hasAnyEdit: Bool {
         abs(yawDeg) > 0.1 || abs(pitchDeg) > 0.1 || abs(rollDeg) > 0.1 ||
         !currentCrop.isFull ||
+        !masks.isEmpty ||
         (session.isSplatSource && (abs(minOpacity - 0.18) > 0.005 || detailPreset != .balanced))
     }
 
@@ -146,8 +198,14 @@ struct SplatImportPrepSheet: View {
                 .padding(.vertical, 12)
         }
         .frame(width: 820, height: 572)
-        .onAppear {
-            buildPreviewSamples()
+        .task(id: session.id) {
+            let source = session.source
+            let result = await Task.detached(priority: .userInitiated) {
+                Self.computePreviewSamples(from: source)
+            }.value
+            guard !Task.isCancelled else { return }
+            samples = result.samples
+            totalPointCount = result.total
         }
     }
 
@@ -182,44 +240,134 @@ struct SplatImportPrepSheet: View {
 
     private var previewColumn: some View {
         VStack(spacing: 10) {
-            ZStack(alignment: .bottomLeading) {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color(hex: 0x090B10))
-
-                Canvas { ctx, size in
-                    drawPreview(in: &ctx, size: size)
+            // Top interactive viewport tool bar: Orbit View, Rotate Model, Marquee, Brush + Undo
+            HStack(spacing: 8) {
+                Picker("Tool", selection: $activeTool) {
+                    ForEach(PrepCanvasTool.allCases) { tool in
+                        Label(tool.rawValue, systemImage: tool.symbol).tag(tool)
+                    }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .gesture(
-                    DragGesture(minimumDistance: 1)
-                        .onChanged { value in
-                            if dragStartAngles == nil {
-                                dragStartAngles = (yawDeg, pitchDeg)
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+                .frame(maxWidth: 278)
+
+                Spacer(minLength: 4)
+
+                if !masks.isEmpty {
+                    Button {
+                        HapticManager.shared.detent()
+                        _ = masks.popLast()
+                    } label: {
+                        Image(systemName: "arrow.uturn.backward")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityLabel("Undo Last Crop Stroke")
+
+                    Button("Clear") {
+                        HapticManager.shared.detent()
+                        masks.removeAll()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+
+            // Contextual sub-bar for the active viewport tool
+            HStack(spacing: 8) {
+                switch activeTool {
+                case .orbitView:
+                    Text("View Angle")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    cameraPresetButton("3/4", yaw: 24, pitch: 16)
+                    cameraPresetButton("Front", yaw: 0, pitch: 0)
+                    cameraPresetButton("Side", yaw: 90, pitch: 6)
+                    cameraPresetButton("Top", yaw: 0, pitch: 82)
+                    Spacer()
+                case .rotateModel:
+                    Text("Drag to straighten model inside the crop box")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                case .marquee:
+                    Picker("Marquee Mode", selection: $marqueeAction) {
+                        ForEach(MarqueeAction.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .frame(width: 190)
+                    Spacer()
+                case .brush:
+                    Text("Brush Size")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Slider(value: $brushRadiusNorm, in: 0.04...0.38)
+                        .controlSize(.small)
+                        .frame(width: 132)
+                    Text(String(format: "%.0f%%", brushRadiusNorm * 100))
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 34, alignment: .trailing)
+                    Spacer()
+                }
+            }
+            .frame(height: 22)
+
+            GeometryReader { geo in
+                let size = geo.size
+                ZStack(alignment: .bottomLeading) {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color(hex: 0x090B10))
+
+                    Canvas { ctx, canvasSize in
+                        drawPreview(in: &ctx, size: canvasSize)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .onContinuousHover { phase in
+                        switch phase {
+                        case .active(let loc): pointerLocation = loc
+                        case .ended: pointerLocation = nil
+                        }
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                pointerLocation = value.location
+                                handleCanvasDragChanged(value, in: size)
                             }
-                            guard let start = dragStartAngles else { return }
-                            yawDeg = wrapAngle(start.yaw + Double(value.translation.width) * 0.55)
-                            pitchDeg = wrapAngle(start.pitch + Double(value.translation.height) * 0.55)
-                        }
-                        .onEnded { _ in
-                            dragStartAngles = nil
-                        }
-                )
+                            .onEnded { value in
+                                handleCanvasDragEnded(value, in: size)
+                            }
+                    )
 
-                // Subtle bottom-left status readout
-                HStack(spacing: 8) {
-                    let frac = samples.isEmpty ? 0 : Double(keptSampleCount) / Double(samples.count)
-                    let estKept = Int((Double(totalPointCount) * frac).rounded())
-                    Text(session.isSplatSource
-                         ? "\(estKept.formatted()) pts kept · Drag to rotate"
-                         : "\(estKept.formatted()) tris kept · Drag to rotate")
-                        .font(.system(size: 11, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.78))
+                    // Subtle bottom-left status readout
+                    HStack(spacing: 8) {
+                        let frac = samples.isEmpty ? 0 : Double(keptSampleCount) / Double(samples.count)
+                        let estKept = Int((Double(totalPointCount) * frac).rounded())
+                        let hint: String = switch activeTool {
+                        case .orbitView: "Drag to orbit view"
+                        case .rotateModel: "Drag to rotate model"
+                        case .marquee: marqueeAction == .keep ? "Drag box to keep" : "Drag box to erase"
+                        case .brush: "Drag to erase floaters"
+                        }
+                        Text(session.isSplatSource
+                             ? "\(estKept.formatted()) pts kept · \(hint)"
+                             : "\(estKept.formatted()) tris kept · \(hint)")
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.78))
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(10)
+                    .allowsHitTesting(false)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(.ultraThinMaterial, in: Capsule())
-                .padding(10)
-                .allowsHitTesting(false)
             }
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -246,6 +394,104 @@ struct SplatImportPrepSheet: View {
                     pitchDeg = wrapAngle(pitchDeg + 90)
                 }
             }
+        }
+    }
+
+    private func cameraPresetButton(_ title: String, yaw: Double, pitch: Double) -> some View {
+        let isActive = abs(camYawDeg - yaw) < 3 && abs(camPitchDeg - pitch) < 3
+        return Button(title) {
+            HapticManager.shared.detent()
+            camYawDeg = yaw
+            camPitchDeg = pitch
+        }
+        .buttonStyle(.bordered)
+        .tint(isActive ? Theme.accent : nil)
+        .controlSize(.mini)
+    }
+
+    private func screenToNormalized(_ point: CGPoint, in size: CGSize) -> SIMD2<Float> {
+        let cx = size.width * 0.5
+        let cy = size.height * 0.5
+        let scale = max(1.0, min(size.width, size.height) * 0.36)
+        return SIMD2<Float>(Float((point.x - cx) / scale), Float((cy - point.y) / scale))
+    }
+
+    private func handleCanvasDragChanged(_ value: DragGesture.Value, in size: CGSize) {
+        switch activeTool {
+        case .orbitView:
+            if dragStartAngles == nil {
+                dragStartAngles = (camYawDeg, camPitchDeg)
+            }
+            guard let start = dragStartAngles else { return }
+            camYawDeg = wrapAngle(start.yaw + Double(value.translation.width) * 0.55)
+            camPitchDeg = min(88, max(-88, start.pitch + Double(value.translation.height) * 0.55))
+
+        case .rotateModel:
+            if dragStartAngles == nil {
+                dragStartAngles = (yawDeg, pitchDeg)
+            }
+            guard let start = dragStartAngles else { return }
+            yawDeg = wrapAngle(start.yaw + Double(value.translation.width) * 0.55)
+            pitchDeg = wrapAngle(start.pitch + Double(value.translation.height) * 0.55)
+
+        case .marquee:
+            let origin = CGPoint(
+                x: min(value.startLocation.x, value.location.x),
+                y: min(value.startLocation.y, value.location.y)
+            )
+            let rect = CGRect(
+                x: origin.x,
+                y: origin.y,
+                width: abs(value.location.x - value.startLocation.x),
+                height: abs(value.location.y - value.startLocation.y)
+            )
+            activeMarqueeRect = rect
+
+        case .brush:
+            let pt = screenToNormalized(value.location, in: size)
+            if let last = activeBrushPoints.last {
+                let d = simd_distance(last, pt)
+                if d >= Float(brushRadiusNorm) * 0.25 {
+                    activeBrushPoints.append(pt)
+                }
+            } else {
+                activeBrushPoints = [pt]
+            }
+        }
+    }
+
+    private func handleCanvasDragEnded(_ value: DragGesture.Value, in size: CGSize) {
+        switch activeTool {
+        case .orbitView, .rotateModel:
+            dragStartAngles = nil
+
+        case .marquee:
+            if let rect = activeMarqueeRect, rect.width >= 8, rect.height >= 8 {
+                let a = screenToNormalized(CGPoint(x: rect.minX, y: rect.maxY), in: size)
+                let b = screenToNormalized(CGPoint(x: rect.maxX, y: rect.minY), in: size)
+                let op: SplatPrepMaskOp = marqueeAction == .keep
+                    ? .marqueeKeep(minX: min(a.x, b.x), maxX: max(a.x, b.x),
+                                   minY: min(a.y, b.y), maxY: max(a.y, b.y),
+                                   camYawDeg: camYawDeg, camPitchDeg: camPitchDeg)
+                    : .marqueeErase(minX: min(a.x, b.x), maxX: max(a.x, b.x),
+                                    minY: min(a.y, b.y), maxY: max(a.y, b.y),
+                                    camYawDeg: camYawDeg, camPitchDeg: camPitchDeg)
+                masks.append(op)
+                HapticManager.shared.detent()
+            }
+            activeMarqueeRect = nil
+
+        case .brush:
+            if !activeBrushPoints.isEmpty {
+                masks.append(.brushErase(
+                    points: activeBrushPoints,
+                    radius: Float(brushRadiusNorm),
+                    camYawDeg: camYawDeg,
+                    camPitchDeg: camPitchDeg
+                ))
+                HapticManager.shared.detent()
+            }
+            activeBrushPoints = []
         }
     }
 
@@ -415,6 +661,9 @@ struct SplatImportPrepSheet: View {
                 minY = -1; maxY = 1
                 minZ = -1; maxZ = 1
                 radialRadius = 1.8
+                masks.removeAll()
+                activeBrushPoints = []
+                activeMarqueeRect = nil
                 minOpacity = 0.18
                 detailPreset = .balanced
                 errorText = nil
@@ -452,11 +701,11 @@ struct SplatImportPrepSheet: View {
 
     // MARK: - Preview Sampling & 3D Wireframe Renderer
 
-    private func buildPreviewSamples() {
-        switch session.source {
+    private nonisolated static func computePreviewSamples(from source: SplatPrepSession.Source) -> (samples: [PrepPreviewSample], total: Int) {
+        switch source {
         case .splats(_, _, let raw, _, _):
-            totalPointCount = raw.count
-            guard !raw.isEmpty else { samples = []; return }
+            let total = raw.count
+            guard !raw.isEmpty else { return ([], 0) }
             let xs = raw.map(\.position.x).sorted()
             let ys = raw.map(\.position.y).sorted()
             let zs = raw.map(\.position.z).sorted()
@@ -482,13 +731,12 @@ struct SplatImportPrepSheet: View {
                 }
                 i += step
             }
-            samples = out
+            return (out, total)
 
         case .mesh(_, let mesh, _, _, _, _):
             let norm = mesh.normalized()
             let triCount = norm.triangleCount
-            totalPointCount = triCount
-            guard triCount > 0 else { samples = []; return }
+            guard triCount > 0 else { return ([], 0) }
             let maxPreview = 9_000
             let step = max(1, triCount / maxPreview)
             let light = simd_normalize(SIMD3<Float>(-0.3, 0.65, 0.7))
@@ -509,7 +757,7 @@ struct SplatImportPrepSheet: View {
                 out.append(PrepPreviewSample(position: c, luminance: lum, opacity: 1.0))
                 t += step
             }
-            samples = out
+            return (out, triCount)
         }
     }
 
@@ -519,27 +767,38 @@ struct SplatImportPrepSheet: View {
         let scale = min(size.width, size.height) * 0.36
         let rot = GaussianSplatImporter.eulerRotationMatrix(yawDeg: yawDeg, pitchDeg: pitchDeg, rollDeg: rollDeg)
         let crop = currentCrop
+        let compiledMasks = SplatPrepMaskOp.compile(effectiveMasks)
         let minOp = Float(minOpacity)
         let isSplat = session.isSplatSource
 
-        // Subtle perspective projection looking from +Z toward origin (slightly elevated 10°)
-        let viewPitch = Float(-10.0 * .pi / 180.0)
-        let cv = cos(viewPitch), sv = sin(viewPitch)
+        let viewYaw = camYawDeg
+        let viewPitch = camPitchDeg
         func project(_ p: SIMD3<Float>) -> (CGPoint, Float) {
-            let vy = p.y * cv - p.z * sv
-            let vz = p.y * sv + p.z * cv
-            let persp = 3.2 / max(0.8, 3.2 - vz)
-            let sx = cx + CGFloat(p.x * persp) * scale
-            let sy = cy - CGFloat(vy * persp) * scale
-            return (CGPoint(x: sx, y: sy), vz)
+            let (xy, vz) = SplatCropBox.projectNormalized(p, camYawDeg: viewYaw, camPitchDeg: viewPitch)
+            return (CGPoint(x: cx + CGFloat(xy.x) * scale, y: cy - CGFloat(xy.y) * scale), vz)
         }
 
-        // 1. Subtle horizon axes (X red-muted, Y green-muted, Z cyan-muted)
+        // 1. Subtle translucent floor plane inside the crop box so orbiting shows spatial grounding
+        let floorQuad = [
+            project(SIMD3(crop.minX, crop.minY, crop.minZ)).0,
+            project(SIMD3(crop.maxX, crop.minY, crop.minZ)).0,
+            project(SIMD3(crop.maxX, crop.minY, crop.maxZ)).0,
+            project(SIMD3(crop.minX, crop.minY, crop.maxZ)).0,
+        ]
+        var floorPath = Path()
+        floorPath.move(to: floorQuad[0])
+        floorPath.addLine(to: floorQuad[1])
+        floorPath.addLine(to: floorQuad[2])
+        floorPath.addLine(to: floorQuad[3])
+        floorPath.closeSubpath()
+        ctx.fill(floorPath, with: .color(Theme.accent.opacity(crop.isFull ? 0.04 : 0.08)))
+
+        // 2. Subtle horizon axes (X red-muted, Y green-muted, Z cyan-muted)
         let origin = project(.zero).0
         let axes: [(SIMD3<Float>, Color)] = [
-            (SIMD3(0.45, 0, 0), Color.red.opacity(0.32)),
-            (SIMD3(0, 0.45, 0), Color.green.opacity(0.32)),
-            (SIMD3(0, 0, 0.45), Color.cyan.opacity(0.32)),
+            (SIMD3(0.45, 0, 0), Color.red.opacity(0.36)),
+            (SIMD3(0, 0.45, 0), Color.green.opacity(0.36)),
+            (SIMD3(0, 0, 0.45), Color.cyan.opacity(0.36)),
         ]
         for (axisEnd, color) in axes {
             var p = Path()
@@ -548,7 +807,7 @@ struct SplatImportPrepSheet: View {
             ctx.stroke(p, with: .color(color), lineWidth: 1)
         }
 
-        // 2. Depth-sorted point preview (trimmed points dim, kept points bright & crisp)
+        // 3. Depth-sorted point preview (trimmed/masked points dim, kept points bright & crisp)
         struct DrawPt {
             var x: CGFloat
             var y: CGFloat
@@ -561,7 +820,7 @@ struct SplatImportPrepSheet: View {
         for s in samples {
             let pRot = rot * s.position
             let opacityOK = !isSplat || s.opacity >= minOp
-            let kept = opacityOK && crop.contains(pRot)
+            let kept = opacityOK && crop.contains(pRot) && SplatPrepMaskOp.keeps(pRot, compiled: compiledMasks)
             let (pt, vz) = project(pRot)
             pts.append(DrawPt(x: pt.x, y: pt.y, z: vz, lum: s.luminance, kept: kept))
         }
@@ -583,7 +842,7 @@ struct SplatImportPrepSheet: View {
             }
         }
 
-        // 3. Live 3D crop wireframe box
+        // 4. Live 3D crop wireframe box (orbits with camera so every boundary plane is inspectable)
         let rawCorners: [SIMD3<Float>] = [
             SIMD3(crop.minX, crop.minY, crop.minZ),
             SIMD3(crop.maxX, crop.minY, crop.minZ),
@@ -609,21 +868,45 @@ struct SplatImportPrepSheet: View {
         let boxActive = !crop.isFull
         ctx.stroke(
             boxPath,
-            with: .color(boxActive ? Theme.accent.opacity(0.68) : Color.white.opacity(0.16)),
-            style: StrokeStyle(lineWidth: boxActive ? 1.15 : 0.75, dash: boxActive ? [] : [4, 4])
+            with: .color(boxActive ? Theme.accent.opacity(0.75) : Color.white.opacity(0.22)),
+            style: StrokeStyle(lineWidth: boxActive ? 1.25 : 0.85, dash: boxActive ? [] : [4, 4])
         )
 
-        // 4. Radial isolation sphere ring when radial trim is active
+        // 5. Orthogonal radial isolation rings when radial trim is active
         if crop.radialRadius < 1.74 {
             let r = crop.radialRadius
-            var ring = Path()
-            let steps = 64
-            for i in 0...steps {
-                let a = Float(i) / Float(steps) * 2 * .pi
-                let pt = project(SIMD3(cos(a) * r, sin(a) * r, 0)).0
-                if i == 0 { ring.move(to: pt) } else { ring.addLine(to: pt) }
+            let steps = 48
+            for plane in 0..<3 {
+                var ring = Path()
+                for i in 0...steps {
+                    let a = Float(i) / Float(steps) * 2 * .pi
+                    let p3: SIMD3<Float> = switch plane {
+                    case 0: SIMD3(cos(a) * r, sin(a) * r, 0)
+                    case 1: SIMD3(cos(a) * r, 0, sin(a) * r)
+                    default: SIMD3(0, cos(a) * r, sin(a) * r)
+                    }
+                    let pt = project(p3).0
+                    if i == 0 { ring.move(to: pt) } else { ring.addLine(to: pt) }
+                }
+                ctx.stroke(ring, with: .color(Theme.accent.opacity(plane == 0 ? 0.55 : 0.30)),
+                           style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
             }
-            ctx.stroke(ring, with: .color(Theme.accent.opacity(0.55)), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+        }
+
+        // 6. Active marquee selection box overlay
+        if let rect = activeMarqueeRect {
+            let color = marqueeAction == .keep ? Theme.accent : Theme.danger
+            ctx.fill(Path(rect), with: .color(color.opacity(0.14)))
+            ctx.stroke(Path(rect), with: .color(color.opacity(0.92)),
+                       style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+        }
+
+        // 7. Live circular brush eraser reticle under the pointer
+        if activeTool == .brush, let loc = pointerLocation {
+            let radiusPx = CGFloat(brushRadiusNorm) * scale
+            let circleRect = CGRect(x: loc.x - radiusPx, y: loc.y - radiusPx, width: radiusPx * 2, height: radiusPx * 2)
+            ctx.fill(Path(ellipseIn: circleRect), with: .color(Theme.danger.opacity(0.12)))
+            ctx.stroke(Path(ellipseIn: circleRect), with: .color(Theme.danger.opacity(0.85)), lineWidth: 1.25)
         }
     }
 
@@ -634,9 +917,11 @@ struct SplatImportPrepSheet: View {
         errorText = nil
         let yaw = yawDeg, pitch = pitchDeg, roll = rollDeg
         let crop = currentCrop
+        let appliedMasks = masks
         let minOp = Float(minOpacity)
         let maxSplats = detailPreset.rawValue
         let source = session.source
+        let docToken = model.currentDocumentToken
 
         Task {
             do {
@@ -649,7 +934,8 @@ struct SplatImportPrepSheet: View {
                             yawDeg: yaw,
                             pitchDeg: pitch,
                             rollDeg: roll,
-                            crop: crop
+                            crop: crop,
+                            masks: appliedMasks
                         )
                         return try GaussianSplatImporter.buildHologramMesh(
                             from: rawSplats,
@@ -657,15 +943,26 @@ struct SplatImportPrepSheet: View {
                             sourceName: name
                         )
                     case .mesh(_, let mesh, _, _, _, _):
-                        let trimmed = mesh.cropped(yawDeg: yaw, pitchDeg: pitch, rollDeg: roll, crop: crop)
+                        let trimmed = mesh.cropped(
+                            yawDeg: yaw,
+                            pitchDeg: pitch,
+                            rollDeg: roll,
+                            crop: crop,
+                            masks: appliedMasks
+                        )
                         guard !trimmed.isEmpty else {
-                            throw ModelImportError.parse("Crop removed all geometry. Expand the crop box and try again.")
+                            throw ModelImportError.parse("Crop removed all geometry. Expand the crop box or clear masks and try again.")
                         }
                         return trimmed
                     }
                 }.value
 
                 await MainActor.run {
+                    guard model.currentDocumentToken == docToken else {
+                        isApplying = false
+                        dismiss()
+                        return
+                    }
                     switch source {
                     case .splats(let url, let name, _, let includeOnDisc, let centerpiece):
                         model.finishPreparedModelImport(

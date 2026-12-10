@@ -121,7 +121,7 @@ describe("burn commands", () => {
     expect(burn.findDrive).toBe("xorriso -devices");
     const checklist = burn.checklist.join(" ");
     expect(checklist).toMatch(/BU40N/);
-    expect(checklist).toMatch(/UTM/);
+    expect(checklist).toMatch(/IOKit SCSI/);
     expect(checklist).toMatch(/HTL/);
     const warnings = burn.warnings.join(" ");
     expect(warnings).toMatch(/Finder/);

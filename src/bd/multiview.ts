@@ -343,32 +343,34 @@ export const GLINT_ACCEPTANCE_DU = 0.055;
 
 /**
  * +1 / −1 lobe geometry for a tangential carrier lit from `lightElevationDeg`.
- * The −1 conjugate is evaluated across the hub (θ + π), where the local
- * tangent is reversed relative to the light, which is why both orders reach
- * the observer at once and the twin appears inverted on the far side.
+ *
+ * Both orders are diffracted from the *same* incident ray: u_d = u_i ± λ/Λ.
+ * (Mirroring the incident ray for the −1 order would only mirror the +1 lobe,
+ * making the twin separation zero for every carrier.) The twin separation is
+ * the angle between the two lobes, measured through the disc normal; it is
+ * null when either order does not escape the disc.
  */
 export function lobeGeometry(lightElevationDeg: number, periodUm: number, lambdaNm = 550): LobeGeometry {
   const ui = -Math.cos((lightElevationDeg * Math.PI) / 180);
-  const at = (lambda: number, conjugate: boolean) =>
-    diffractOrder([0, conjugate ? -ui : ui], lambda / 1000, TRACK_PITCH_UM, periodUm, 0, 0, conjugate ? -1 : 1);
-  const plus = at(lambdaNm, false);
-  const minus = at(lambdaNm, true);
-  const blue = at(400, false);
-  const red = at(700, false);
-  // Signed world-frame angle: the conjugate's tangent axis is flipped.
-  const world = (o: ReturnType<typeof diffractOrder>, flip: boolean) =>
-    o.polarDeg === null ? null : (flip ? -1 : 1) * Math.sign(o.u[1] || 1) * o.polarDeg;
-  const wp = world(plus, false);
-  const wm = world(minus, true);
-  const wb = world(blue, false);
-  const wr = world(red, false);
+  const at = (lambda: number, order: number) =>
+    diffractOrder([0, ui], lambda / 1000, TRACK_PITCH_UM, periodUm, 0, 0, order);
+  const signed = (o: ReturnType<typeof diffractOrder>) =>
+    o.polarDeg === null ? null : o.u[1] < 0 ? -o.polarDeg : o.polarDeg;
+  const plus = at(lambdaNm, 1);
+  const minus = at(lambdaNm, -1);
+  const blue = at(400, 1);
+  const red = at(700, 1);
+  const sp = signed(plus);
+  const sm = signed(minus);
+  const sb = signed(blue);
+  const sr = signed(red);
   return {
     plusOneDeg: plus.polarDeg,
     minusOneDeg: minus.polarDeg,
     plusOneClass: plus.class,
     minusOneClass: minus.class,
-    plusOneDispersionDeg: wb !== null && wr !== null ? Math.abs(wr - wb) : 0,
-    twinSeparationDeg: wp !== null && wm !== null ? Math.abs(wp - wm) : null,
+    plusOneDispersionDeg: sb !== null && sr !== null ? Math.abs(sr - sb) : 0,
+    twinSeparationDeg: sp !== null && sm !== null ? Math.abs(sp - sm) : null,
     conjugateAzimuthOffsetDeg: 180,
   };
 }

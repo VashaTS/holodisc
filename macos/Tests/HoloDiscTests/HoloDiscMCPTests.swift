@@ -1,0 +1,224 @@
+import Foundation
+import Testing
+@testable import HoloDiscCore
+
+@Suite("HoloDisc Headless MCP Server & 1-Click Installer")
+struct HoloDiscMCPTests {
+
+    private func decode(_ line: String?) throws -> [String: Any] {
+        let raw = try #require(line)
+        let data = try #require(raw.data(using: .utf8))
+        return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    private func makeSandbox() throws -> (root: URL, store: ProjectStore) {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "holodisc-mcp-test-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let store = ProjectStore(baseDirectory: root)
+        return (root, store)
+    }
+
+    @Test("MCP initialize, tools/list, resources/read (MCP App UI), and --read-only gating")
+    func protocolHandshakeAndReadOnlyMode() async throws {
+        let (root, store) = try makeSandbox()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let server = HoloDiscMCPServer(configuration: .init(readOnly: false, store: store))
+        let initResp = try decode(await server.handleLine(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#))
+        let initResult = try #require(initResp["result"] as? [String: Any])
+        #expect(initResult["protocolVersion"] as? String == "2025-06-18")
+
+        // Notifications must produce no output line.
+        let notifResp = await server.handleLine(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+        #expect(notifResp == nil)
+
+        // Full mode exposes all 8 tools including mutating ones, with MCP App metadata on render_preview.
+        let toolsResp = try decode(await server.handleLine(#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#))
+        let toolsResult = try #require(toolsResp["result"] as? [String: Any])
+        let tools = try #require(toolsResult["tools"] as? [[String: Any]])
+        let names = Set(tools.compactMap { $0["name"] as? String })
+        #expect(names.contains("list_projects"))
+        #expect(names.contains("edit_project"))
+        #expect(names.contains("render_preview"))
+        #expect(names.contains("burn_disc"))
+
+        let previewTool = try #require(tools.first { $0["name"] as? String == "render_preview" })
+        let meta = try #require(previewTool["_meta"] as? [String: Any])
+        let ui = try #require(meta["ui"] as? [String: Any])
+        #expect(ui["resourceUri"] as? String == HoloDiscMCPAppUI.previewResourceURI)
+
+        // MCP App HTML resource reads cleanly with CSP metadata.
+        let resResp = try decode(await server.handleLine(#"{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"ui://holodisc/preview"}}"#))
+        let resResult = try #require(resResp["result"] as? [String: Any])
+        let contents = try #require(resResult["contents"] as? [[String: Any]])
+        #expect(contents.first?["mimeType"] as? String == HoloDiscMCPAppUI.mimeType)
+        #expect((contents.first?["text"] as? String)?.contains("ui/notifications/tool-result") == true)
+
+        // Read-only mode omits and blocks mutating tools.
+        let roServer = HoloDiscMCPServer(configuration: .init(readOnly: true, store: store))
+        let roToolsResp = try decode(await roServer.handleLine(#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#))
+        let roTools = try #require((roToolsResp["result"] as? [String: Any])?["tools"] as? [[String: Any]])
+        let roNames = Set(roTools.compactMap { $0["name"] as? String })
+        #expect(!roNames.contains("burn_disc"))
+        #expect(!roNames.contains("edit_project"))
+
+        let blocked = try decode(await roServer.handleLine(#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"create_project","arguments":{"title":"Blocked"}}}"#))
+        let blockedResult = try #require(blocked["result"] as? [String: Any])
+        #expect(blockedResult["isError"] as? Bool == true)
+    }
+
+    @Test("Headless E2E workflow: create -> edit -> inspect -> render_preview -> safe burn gate")
+    func headlessWorkflowE2E() async throws {
+        let (root, store) = try makeSandbox()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let server = HoloDiscMCPServer(configuration: .init(readOnly: false, store: store))
+
+        // 1. Create project
+        let createResp = try decode(await server.handleLine(#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"create_project","arguments":{"title":"MCP_TEST_DISC","template":"starter"}}}"#))
+        let createResult = try #require(createResp["result"] as? [String: Any])
+        #expect(createResult["isError"] as? Bool == false)
+        let createStructured = try #require(createResult["structuredContent"] as? [String: Any])
+        let projectPath = try #require(createStructured["path"] as? String)
+        #expect(FileManager.default.fileExists(atPath: projectPath))
+
+        // 2. Edit project with DiscDesignPlan
+        let editPayload: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": [
+                "name": "edit_project",
+                "arguments": [
+                    "project_path": projectPath,
+                    "plan": [
+                        "summary": "Add top arc text",
+                        "operations": [
+                            [
+                                "op": "addCurvedText",
+                                "name": "Banner",
+                                "text": "HEADLESS",
+                                "radiusMm": 46,
+                                "angleDeg": 90,
+                            ]
+                        ],
+                    ],
+                ],
+            ],
+        ]
+        let editLine = String(decoding: try JSONSerialization.data(withJSONObject: editPayload), as: UTF8.self)
+        let editResp = try decode(await server.handleLine(editLine))
+        let editResult = try #require(editResp["result"] as? [String: Any])
+        #expect(editResult["isError"] as? Bool == false)
+        let editStructured = try #require(editResult["structuredContent"] as? [String: Any])
+        #expect(editStructured["didChange"] as? Bool == true)
+
+        // 3. Render optical diffraction preview (verifies images + structured telemetry)
+        let renderPayload: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": [
+                "name": "render_preview",
+                "arguments": [
+                    "project_path": "MCP_TEST_DISC",
+                    "panel_size": 256,
+                ],
+            ],
+        ]
+        let renderLine = String(decoding: try JSONSerialization.data(withJSONObject: renderPayload), as: UTF8.self)
+        let renderResp = try decode(await server.handleLine(renderLine))
+        let renderResult = try #require(renderResp["result"] as? [String: Any])
+        #expect(renderResult["isError"] as? Bool == false)
+        let contentItems = try #require(renderResult["content"] as? [[String: Any]])
+        #expect(contentItems.filter { $0["type"] as? String == "image" }.count == 2)
+        let renderStructured = try #require(renderResult["structuredContent"] as? [String: Any])
+        #expect((renderStructured["opticalMultiAngleDataUrl"] as? String)?.hasPrefix("data:image/png;base64,") == true)
+
+        // 4. Physical burn safety gate blocks unconfirmed physical writes
+        let unsafeBurn: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": [
+                "name": "burn_disc",
+                "arguments": [
+                    "project_path": projectPath,
+                    "dry_run": false,
+                ],
+            ],
+        ]
+        let burnLine = String(decoding: try JSONSerialization.data(withJSONObject: unsafeBurn), as: UTF8.self)
+        let burnResp = try decode(await server.handleLine(burnLine))
+        let burnResult = try #require(burnResp["result"] as? [String: Any])
+        #expect(burnResult["isError"] as? Bool == true)
+    }
+
+    @Test("1-Click MCP Installer merges JSON/TOML without disturbing existing servers and exports .mcpb")
+    func oneClickInstallerJSONTOMLAndBundle() throws {
+        let fakeHome = FileManager.default.temporaryDirectory
+            .appending(path: "holodisc-mcp-home-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: fakeHome, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fakeHome) }
+
+        let fakeBinary = fakeHome.appending(path: "holodisc-mcp")
+        try Data("#!/bin/sh\necho ok\n".utf8).write(to: fakeBinary)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeBinary.path)
+
+        // Seed existing Claude Code JSON + Codex TOML with unrelated servers.
+        let claudeURL = MCPClientTarget.claudeCode.configURL(homeDirectory: fakeHome)
+        try Data(#"{"theme":"dark","mcpServers":{"other":{"command":"/bin/echo","args":[]}}}"#.utf8).write(to: claudeURL)
+
+        let codexURL = MCPClientTarget.codex.configURL(homeDirectory: fakeHome)
+        try FileManager.default.createDirectory(at: codexURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("""
+        model = "gpt-5"
+
+        [mcp_servers.other]
+        command = "/bin/echo"
+        args = []
+        """.utf8).write(to: codexURL)
+
+        let installer = HoloDiscMCPInstaller(homeDirectory: fakeHome, executablePathOverride: fakeBinary.path)
+
+        // Connect all detected (Claude Code & Codex CLI)
+        let connected = try installer.connectAllDetected(readOnly: true)
+        #expect(Set(connected) == Set([.claudeCode, .codex]))
+
+        // Verify Claude JSON preserved "theme" and "other"
+        let claudeData = try Data(contentsOf: claudeURL)
+        let claudeObj = try #require(try JSONSerialization.jsonObject(with: claudeData) as? [String: Any])
+        #expect(claudeObj["theme"] as? String == "dark")
+        let claudeServers = try #require(claudeObj["mcpServers"] as? [String: Any])
+        #expect(claudeServers["other"] != nil)
+        let holoEntry = try #require(claudeServers["holodisc"] as? [String: Any])
+        #expect(holoEntry["command"] as? String == fakeBinary.path)
+        #expect(holoEntry["args"] as? [String] == ["--read-only"])
+
+        // Verify Codex TOML preserved [mcp_servers.other] and added [mcp_servers.holodisc]
+        let codexText = try String(contentsOf: codexURL, encoding: .utf8)
+        #expect(codexText.contains("[mcp_servers.other]"))
+        #expect(codexText.contains("[mcp_servers.holodisc]"))
+        #expect(codexText.contains("--read-only"))
+        #expect(installer.status(for: .codex).isConnected)
+
+        // Disconnect removes only holodisc
+        try installer.disconnect(.claudeCode)
+        try installer.disconnect(.codex)
+        #expect(!installer.status(for: .claudeCode).isConnected)
+        #expect(!installer.status(for: .codex).isConnected)
+        let afterCodex = try String(contentsOf: codexURL, encoding: .utf8)
+        #expect(afterCodex.contains("[mcp_servers.other]"))
+        #expect(!afterCodex.contains("[mcp_servers.holodisc]"))
+
+        // Cursor deep link & .mcpb bundle export
+        let deepLink = try #require(installer.cursorDeepLinkURL(readOnly: false))
+        #expect(deepLink.scheme == "cursor")
+        #expect(deepLink.absoluteString.contains("name=holodisc"))
+
+        let bundleURL = fakeHome.appending(path: "HoloDisc.mcpb")
+        try installer.exportMCPBundle(to: bundleURL)
+        #expect(FileManager.default.fileExists(atPath: bundleURL.path))
+    }
+}

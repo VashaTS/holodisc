@@ -50,6 +50,11 @@ PLIST
       --entitlements "$WORK_DIR/live-activity.entitlements" \
       --sign "$DEVELOPER_ID_APP" "$EXT_BUNDLE"
   fi
+  MCP_BINARY="$APP_BUNDLE/Contents/MacOS/holodisc-mcp"
+  if [ -f "$MCP_BINARY" ]; then
+    codesign --force --options runtime --timestamp \
+      --sign "$DEVELOPER_ID_APP" "$MCP_BINARY"
+  fi
   codesign --force --options runtime --timestamp \
     --sign "$DEVELOPER_ID_APP" "$APP_BUNDLE"
   codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
@@ -69,7 +74,7 @@ cat > "$PKG_SCRIPTS/postinstall" <<'POSTINSTALL'
 TARGET_DIR="${2:-/Applications}"
 APP_PATH="${TARGET_DIR%/}/HoloDisc.app"
 if [ -d "$APP_PATH" ] && [ ! -L "$APP_PATH" ]; then
-  /usr/bin/xattr -d com.apple.quarantine "$APP_PATH" 2>/dev/null || true
+  /usr/bin/xattr -dr com.apple.quarantine "$APP_PATH" 2>/dev/null || true
   CONSOLE_USER="$(/usr/bin/stat -f '%Su' /dev/console 2>/dev/null || true)"
   if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" != "loginwindow" ]; then
     /usr/bin/sudo -u "$CONSOLE_USER" /usr/bin/open -a "$APP_PATH" >/dev/null 2>&1 || true

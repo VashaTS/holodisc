@@ -22,6 +22,25 @@ final class BenchMTKView: MTKView {
     var onDropFiles: (([URL]) -> Void)?
     private var gesture = Gesture.none
     private var moved = false
+    private var cursorPushed = false
+
+    private func popCursorIfNeeded() {
+        if cursorPushed {
+            NSCursor.pop()
+            cursorPushed = false
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            if gesture == .layer {
+                onLayerDragEnd?()
+            }
+            popCursorIfNeeded()
+            gesture = .none
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
     private var dragSessionAccepted = false
 
     override var acceptsFirstResponder: Bool { true }
@@ -78,7 +97,10 @@ final class BenchMTKView: MTKView {
             gesture = .lamp
         } else if onPress?(normalized(event), aspect) == true {
             gesture = .layer
-            NSCursor.closedHand.push()
+            if !cursorPushed {
+                NSCursor.closedHand.push()
+                cursorPushed = true
+            }
         } else {
             gesture = .orbit
         }
@@ -97,7 +119,7 @@ final class BenchMTKView: MTKView {
         switch gesture {
         case .lamp: onLampEnd?()
         case .layer:
-            NSCursor.pop()
+            popCursorIfNeeded()
             onLayerDragEnd?()
         case .orbit: if !moved { onClickEmpty?() }
         case .none: break
@@ -202,10 +224,30 @@ struct MetalDiscView: NSViewRepresentable {
         private var uploadedFrame = -1
         private var lastTime = CACurrentMediaTime()
         private var rockPhase = 0.0
+        private var localSpinDeg = 0.0
+        private var lastPublishedTiltDeg = Double.nan
+        private var cachedReduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        private nonisolated(unsafe) var accessibilityObserver: NSObjectProtocol?
 
         init(model: StudioModel, dropState: CanvasDropState) {
             self.model = model
             self.dropState = dropState
+            super.init()
+            accessibilityObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.cachedReduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                }
+            }
+        }
+
+        deinit {
+            if let accessibilityObserver {
+                NSWorkspace.shared.notificationCenter.removeObserver(accessibilityObserver)
+            }
         }
 
         nonisolated func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
@@ -221,13 +263,23 @@ struct MetalDiscView: NSViewRepresentable {
             let now = CACurrentMediaTime()
             let dt = now - lastTime
             lastTime = now
-            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            let reduceMotion = cachedReduceMotion
             if model.spinning && !reduceMotion {
-                model.render.spinDeg = (model.render.spinDeg + dt * 18).truncatingRemainder(dividingBy: 360)
+                // Keep 60 Hz spin local to the Metal coordinator so SwiftUI views
+                // observing `model.render` never invalidate at 60 FPS.
+                localSpinDeg = (localSpinDeg + dt * 18).truncatingRemainder(dividingBy: 360)
+            } else if !model.spinning && localSpinDeg != 0 && model.render.spinDeg == 0 {
+                localSpinDeg = 0
             }
             if model.rocking && model.mode == .animate {
                 rockPhase += dt * (reduceMotion ? 0.25 : 0.9)
-                model.render.tiltDeg = 25 * sin(rockPhase)
+                let nextTilt = 25 * sin(rockPhase)
+                if lastPublishedTiltDeg.isNaN || abs(nextTilt - lastPublishedTiltDeg) >= 0.5 {
+                    lastPublishedTiltDeg = nextTilt
+                    model.render.tiltDeg = nextTilt
+                }
+            } else {
+                lastPublishedTiltDeg = .nan
             }
             let tiltFlipbook = model.mode == .animate && model.field.animation?.mode == .tiltFlipbook
             let stereoParallax = model.mode == .design
@@ -271,6 +323,7 @@ struct MetalDiscView: NSViewRepresentable {
             uploadedMeshVersion = model.meshVersion
             uploadedFieldVersion = model.fieldVersion
             var settings = model.render
+            settings.spinDeg = (model.render.spinDeg + localSpinDeg).truncatingRemainder(dividingBy: 360)
             settings.time = now
             renderer.settings = settings
             let size = view.drawableSize
@@ -1055,6 +1108,20 @@ struct GuidesOverlay: View {
                                with: .color(highlight), style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
                     ctx.stroke(circle(center: .zero, radius: BD.outerRadiusMm, segments: 96, height: lift),
                                with: .color(highlight), style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
+                    let panCenter = SIMD2<Double>(layer.coverOffsetXMm, layer.coverOffsetYMm)
+                    if let cp = point(panCenter, height: lift) {
+                        if abs(layer.coverOffsetXMm) > 0.05 || abs(layer.coverOffsetYMm) > 0.05,
+                           let origin = point(.zero, height: lift) {
+                            var tether = Path()
+                            tether.move(to: origin)
+                            tether.addLine(to: cp)
+                            ctx.stroke(tether, with: .color(highlight.opacity(0.45)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                        }
+                        ctx.fill(Path(ellipseIn: CGRect(x: cp.x - 3.5, y: cp.y - 3.5, width: 7, height: 7)),
+                                 with: .color(highlight))
+                        ctx.stroke(Path(ellipseIn: CGRect(x: cp.x - 6, y: cp.y - 6, width: 12, height: 12)),
+                                   with: .color(highlight.opacity(0.5)), lineWidth: 1)
+                    }
                     continue
                 }
                 for inst in layer.symmetryInstances {

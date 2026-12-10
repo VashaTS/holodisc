@@ -21,72 +21,54 @@ public enum GeminiCredentialSource: String, Sendable, Hashable {
 
 /// Resolves the Gemini API key without ever logging it:
 /// environment (`GEMINI_API_KEY` / `GOOGLE_API_KEY`) → local `0600` Settings store.
-public final class GeminiCredentialStore: @unchecked Sendable {
+public final class GeminiCredentialStore: Sendable {
     public static let shared = GeminiCredentialStore()
     public static let storageKey = ImageGenCredentialStore.storageKey
 
-    private let lock = NSLock()
-    private var cached: (key: String, source: GeminiCredentialSource)?
-    private let environment: [String: String]
-    private let secretStore: LocalSecretStore?
+    private let box: CachedCredentialBox<GeminiCredentialSource>
 
     public init(environment: [String: String] = ProcessInfo.processInfo.environment,
                 useLocalStore: Bool = true,
                 secretStore: LocalSecretStore? = nil) {
-        self.environment = environment
-        self.secretStore = useLocalStore ? (secretStore ?? LocalSecretStore(environment: environment)) : nil
+        self.box = CachedCredentialBox(
+            environment: environment,
+            envKeys: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+            storageKey: Self.storageKey,
+            useLocalStore: useLocalStore,
+            secretStore: secretStore,
+            envSource: .environment,
+            savedSource: .saved,
+            missingSource: .missing
+        )
     }
 
     /// Source of the cached key (does not trigger a lookup).
-    public var cachedSource: GeminiCredentialSource { lock.withLock { cached?.source ?? .missing } }
+    public var cachedSource: GeminiCredentialSource { box.cachedSource }
 
     public func resolve() throws -> (key: String, source: GeminiCredentialSource) {
-        if let hit = lock.withLock({ cached }) { return hit }
-        let found: (String, GeminiCredentialSource)?
-        if let env = Self.environmentKey(in: environment) {
-            found = (env, .environment)
-        } else if let saved = secretStore?.read(key: Self.storageKey) {
-            found = (saved, .saved)
-        } else {
-            found = nil
-        }
-        guard let found else { throw DiscDesignAgentError.geminiKeyMissing }
-        lock.withLock { cached = found }
-        return found
+        try box.resolve { DiscDesignAgentError.geminiKeyMissing }
     }
 
     public func key() throws -> String { try resolve().key }
 
     public func save(_ key: String) throws {
-        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw DiscDesignAgentError.geminiKeyMissing }
-        if let secretStore {
-            do { try secretStore.write(trimmed, forKey: Self.storageKey) }
-            catch { throw DiscDesignAgentError.geminiKeyMissing }
-        }
-        lock.withLock { cached = (trimmed, .saved) }
+        try box.save(
+            key,
+            emptyError: { DiscDesignAgentError.geminiKeyMissing },
+            storageError: { LocalSecretStoreError($0.localizedDescription) }
+        )
         if self === Self.shared { ImageGenCredentialStore.shared.invalidateCache() }
     }
 
     public func forget() {
-        secretStore?.delete(key: Self.storageKey)
-        lock.withLock { cached = nil }
+        box.forget()
         if self === Self.shared { ImageGenCredentialStore.shared.invalidateCache() }
     }
 
     /// Clears only the in-memory cached key so a key saved or forgotten through
     /// `ImageGenCredentialStore` is picked up on the next resolution.
     public func invalidateCache() {
-        lock.withLock { cached = nil }
-    }
-
-    private static func environmentKey(in environment: [String: String]) -> String? {
-        for name in ["GEMINI_API_KEY", "GOOGLE_API_KEY"] {
-            if let value = environment[name]?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
-                return value
-            }
-        }
-        return nil
+        box.invalidateCache()
     }
 }
 
@@ -245,7 +227,7 @@ public enum DiscDesignAgentPrompt {
       - spectralTint: "neutral" (silver-white hero), "crimson", "warmGold", "emerald", "electricBlue", "prismSolar", "prismNebula", "prismSpectrum", "prismMotion".
       - stereoViewMask (0..255 or hex "0xFF"): 255 ("0xFF") = always visible; 3 ("0x03") = State A warm gold/orange/crimson views 0–1; 192 ("0xC0") = State B cool violet/blue/cyan views 6–7 (leaves a clean 4-view guard band with zero crosstalk!).
       - carrierPeriodUm (0.50–1.40 µm) shifts static diffraction color: ~0.65 violet/blue, ~0.90 cyan/emerald, ~1.02 gold/lime, ~1.19 full rainbow.
-    - Placement fillMode: "ring" (at radiusMm, angleDeg, scale 2..48 mm, optional symmetryMode/repeatCount) or "cover" (full-disc 116 mm centered at (0,0) with coverZoom 0.8..2.5 and rotationDeg).
+    - Placement fillMode: "ring" (at radiusMm, angleDeg, scale 2..48 mm, optional symmetryMode/repeatCount) or "cover" (full-disc 116 mm centered at (0,0) with coverZoom 0.25..2.5, coverOffsetXMm/coverOffsetYMm -45..45 mm, and rotationDeg).
 
     ## Visual Analysis
     - When optical multi-angle and stereo anaglyph/Z-depth preview images (plus opticalMetrics) are provided, INSPECT THEM FIRST before editing: check hub/rim clipping, dark-field breathing room (target 45–80% dark space), silhouette legibility, stereo fusion, and 12:00/6:00 balance.

@@ -94,9 +94,12 @@ public enum CurvedText3D {
 
     private static let fontCache = FontCache()
 
-    /// Clears cached CoreText font handles (call after registering a newly downloaded font).
+    /// Clears cached CoreText font handles and dependent extruded/placed text geometry caches
+    /// (call after registering a newly downloaded font).
     public static func clearFontCache() {
         fontCache.clear()
+        TextGeometryCache.shared.clear()
+        MultiviewProjector.clearPlacedMeshCache()
     }
 
     public static func font(family: String, style: String?, size: CGFloat) -> CTFont {
@@ -592,6 +595,14 @@ final class TextGeometryCache: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         if widths.updateValue(width, forKey: spec) == nil { widthOrder.append(spec) }
         while widthOrder.count > Self.capacity { widths.removeValue(forKey: widthOrder.removeFirst()) }
+    }
+
+    func clear() {
+        lock.lock(); defer { lock.unlock() }
+        meshes.removeAll(keepingCapacity: true)
+        meshOrder.removeAll(keepingCapacity: true)
+        widths.removeAll(keepingCapacity: true)
+        widthOrder.removeAll(keepingCapacity: true)
     }
 
     var counts: (meshes: Int, widths: Int) {

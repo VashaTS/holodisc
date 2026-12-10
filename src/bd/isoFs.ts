@@ -11,7 +11,7 @@ import { BYTES_PER_SECTOR } from "./params";
 
 /** Largest sector-aligned extent below the 32-bit ISO-9660 size field. */
 export const MAX_EXTENT_BYTES = 0xffff_f800;
-/** Joliet identifier limit (UTF-16 code units, excluding the `;1` version). */
+/** Joliet identifier limit (UTF-16 code units, including any `;1` version). */
 export const JOLIET_MAX_NAME = 64;
 export const JOLIET_ESCAPE = [0x25, 0x2f, 0x45] as const;
 
@@ -150,20 +150,38 @@ function primaryIdentifier(name: string, isDir: boolean, taken: Set<string>): st
   return isDir ? candidate : `${candidate}.${ext};1`;
 }
 
-/** Joliet identifier: exact name minus forbidden characters, ≤ 64 units. */
+/** Truncate `s` to at most `maxUnits` UTF-16 code units without splitting a surrogate pair. */
+function clipUtf16(s: string, maxUnits: number): string {
+  const limit = Math.max(0, maxUnits);
+  if (s.length <= limit) return s;
+  let end = limit;
+  if (end > 0) {
+    const code = s.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end--;
+  }
+  return s.slice(0, end);
+}
+
+/** Joliet identifier: NFC-normalised name minus forbidden characters, ≤ 64 UTF-16 units incl. `;1`. */
 function jolietIdentifier(name: string, isDir: boolean, taken: Set<string>): string {
+  const suffix = isDir ? "" : ";1";
+  const limit = JOLIET_MAX_NAME - suffix.length;
   // eslint-disable-next-line no-control-regex
-  const clean = name.replace(/[*/:;?\\\u0000-\u001f]/g, "_");
-  const fit = (base: string, ext: string) => {
-    const tail = ext ? `.${ext}` : "";
-    return base.slice(0, Math.max(1, JOLIET_MAX_NAME - tail.length)) + tail;
-  };
+  const clean = name.normalize("NFC").replace(/[*/:;?\\\u0000-\u001f]/g, "_");
   const [rawBase, rawExt] = isDir ? [clean, ""] : splitExt(clean);
-  const ext = rawExt.slice(0, 16);
-  let candidate = clean.length <= JOLIET_MAX_NAME ? clean : fit(rawBase, ext);
-  for (let n = 1; taken.has(candidate); n++) candidate = fit(`${rawBase.slice(0, JOLIET_MAX_NAME - 8)}~${n}`, ext);
+  const fit = (base: string, ext: string, tag = "") => {
+    const maxExt = Math.max(0, Math.min(16, limit - tag.length - 2));
+    const shortExt = ext ? clipUtf16(ext, maxExt) : "";
+    const tail = shortExt ? `${tag}.${shortExt}` : tag;
+    return clipUtf16(base, Math.max(1, limit - tail.length)) + tail;
+  };
+  let candidate = clean.length <= limit ? clean : fit(rawBase, rawExt);
+  for (let n = 1; taken.has(candidate); n++) {
+    candidate = fit(rawBase, rawExt, `~${n}`);
+    if (n > 99_999) throw new Error(`too many colliding Joliet names for "${name}"`);
+  }
   taken.add(candidate);
-  return isDir ? candidate : `${candidate};1`;
+  return `${candidate}${suffix}`;
 }
 
 /** ECMA-119 §9.3 ordering: name then extension, both padded with spaces. */
@@ -286,7 +304,7 @@ function buildTree(files: FsFileSpec[]): FsDirNode {
       name: leaf,
       path,
       spec: { ...spec, path },
-      sectors: Math.ceil(spec.sizeBytes / BYTES_PER_SECTOR),
+      sectors: Math.max(1, Math.ceil(spec.sizeBytes / BYTES_PER_SECTOR)),
       lba: 0,
     });
   }
@@ -397,7 +415,7 @@ function volumeDescriptor(t: TreeLayout, vol: VolumeInfo): Uint8Array {
   s[0] = joliet ? 2 : 1;
   writeText(s, 1, 5, "CD001");
   s[6] = 1;
-  text(8, 32, joliet ? "" : "MACOS");
+  text(8, 32, "MACOS");
   text(40, 32, joliet ? vol.jolietVolumeId : vol.volumeId);
   both32(s, 80, vol.totalSectors);
   if (joliet) s.set(JOLIET_ESCAPE, 88);
@@ -440,14 +458,20 @@ function pathTable(t: TreeLayout, littleEndian: boolean): Uint8Array {
 
 function directoryExtent(t: TreeLayout, d: TreeDir, date: Date): Uint8Array {
   const buf = new Uint8Array(d.sectors * BYTES_PER_SECTOR);
-  const parent = d.node.parent ? t.byNode.get(d.node.parent)! : d;
+  let parent = d;
+  if (d.node.parent) {
+    const resolved = t.byNode.get(d.node.parent);
+    if (!resolved) throw new Error(`missing parent directory "${d.node.parent.path}" in ${t.kind} layout`);
+    parent = resolved;
+  }
   const records: Uint8Array[] = [
     dirRecord(Uint8Array.of(0), d.lba, d.sectors * BYTES_PER_SECTOR, 2, date),
     dirRecord(Uint8Array.of(1), parent.lba, parent.sectors * BYTES_PER_SECTOR, 2, date),
   ];
   for (const e of d.entries) {
     if (e.node.kind === "dir") {
-      const sub = t.byNode.get(e.node)!;
+      const sub = t.byNode.get(e.node);
+      if (!sub) throw new Error(`missing subdirectory "${e.node.path}" in ${t.kind} layout`);
       records.push(dirRecord(e.id, sub.lba, sub.sectors * BYTES_PER_SECTOR, 2, date));
       continue;
     }
@@ -456,7 +480,7 @@ function directoryExtent(t: TreeLayout, d: TreeDir, date: Date): Uint8Array {
     let remaining = f.spec.sizeBytes;
     for (let k = 0; k < n; k++) {
       const size = Math.min(remaining, MAX_EXTENT_BYTES);
-      const lba = f.sectors === 0 ? 0 : f.lba + (k * MAX_EXTENT_BYTES) / BYTES_PER_SECTOR;
+      const lba = f.lba + (k * MAX_EXTENT_BYTES) / BYTES_PER_SECTOR;
       records.push(dirRecord(e.id, lba, size, k < n - 1 ? 0x80 : 0, f.spec.mtime));
       remaining -= size;
     }

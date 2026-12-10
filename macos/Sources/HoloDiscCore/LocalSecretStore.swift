@@ -20,7 +20,6 @@ public struct LocalSecretStoreError: Error, LocalizedError, Equatable {
 public final class LocalSecretStore: Sendable {
     public static let shared = LocalSecretStore()
 
-    private let lock = NSLock()
     private let fileURLProvider: @Sendable () -> URL
 
     public init(fileURL: URL? = nil, environment: [String: String] = ProcessInfo.processInfo.environment) {
@@ -34,9 +33,10 @@ public final class LocalSecretStore: Sendable {
     public var fileURL: URL { fileURLProvider() }
 
     public func read(key: String) -> String? {
-        lock.withLock {
-            let map = loadMapUnlocked(from: fileURLProvider())
-            guard let raw = map[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+        let url = fileURLProvider()
+        return CanonicalFileLockRegistry.withLock(for: url) {
+            guard case .loaded(let map) = AtomicSecureFile.readJSON([String: String].self, from: url),
+                  let raw = map[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
                 return nil
             }
             return raw
@@ -46,30 +46,34 @@ public final class LocalSecretStore: Sendable {
     public func write(_ value: String, forKey key: String) throws {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw LocalSecretStoreError("value is empty") }
-        try lock.withLock {
-            let url = fileURLProvider()
-            var map = loadMapUnlocked(from: url)
+        let url = fileURLProvider()
+        try CanonicalFileLockRegistry.withLock(for: url) {
+            var map = try loadMapForMutationUnlocked(from: url)
             map[key] = trimmed
-            try saveMapUnlocked(map, to: url)
+            try AtomicSecureFile.writeJSON(map, to: url, excludeFromBackup: true)
         }
     }
 
     public func delete(key: String) {
-        lock.withLock {
-            let url = fileURLProvider()
-            var map = loadMapUnlocked(from: url)
+        let url = fileURLProvider()
+        CanonicalFileLockRegistry.withLock(for: url) {
+            guard case .loaded(var map) = AtomicSecureFile.readJSON([String: String].self, from: url) else { return }
             guard map.removeValue(forKey: key) != nil else { return }
             if map.isEmpty {
                 try? FileManager.default.removeItem(at: url)
             } else {
-                try? saveMapUnlocked(map, to: url)
+                try? AtomicSecureFile.writeJSON(map, to: url, excludeFromBackup: true)
             }
         }
     }
 
     public func readJSON<Value: Decodable>(_ type: Value.Type, forKey key: String) throws -> Value? {
-        let encoded: String? = lock.withLock {
-            loadMapUnlocked(from: fileURLProvider())[key]
+        let url = fileURLProvider()
+        let encoded: String? = CanonicalFileLockRegistry.withLock(for: url) {
+            guard case .loaded(let map) = AtomicSecureFile.readJSON([String: String].self, from: url) else {
+                return nil
+            }
+            return map[key]
         }
         guard let encoded, let data = Data(base64Encoded: encoded) else { return nil }
         return try JSONDecoder().decode(type, from: data)
@@ -80,67 +84,14 @@ public final class LocalSecretStore: Sendable {
         try write(data.base64EncodedString(), forKey: key)
     }
 
-    private func loadMapUnlocked(from url: URL) -> [String: String] {
-        guard let data = try? Data(contentsOf: url),
-              let map = try? JSONDecoder().decode([String: String].self, from: data) else {
+    private func loadMapForMutationUnlocked(from url: URL) throws -> [String: String] {
+        switch AtomicSecureFile.readJSON([String: String].self, from: url) {
+        case .missing:
             return [:]
+        case .loaded(let map):
+            return map
+        case .unreadable(let reason):
+            throw LocalSecretStoreError("existing credentials file is unreadable: \(reason)")
         }
-        return map
-    }
-
-    private func saveMapUnlocked(_ map: [String: String], to url: URL) throws {
-        let fm = FileManager.default
-        let dir = url.deletingLastPathComponent()
-        do {
-            try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            _ = Darwin.chmod(dir.path, mode_t(0o700))
-        } catch {
-            throw LocalSecretStoreError(error.localizedDescription)
-        }
-        let data: Data
-        do {
-            let enc = JSONEncoder()
-            enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-            data = try enc.encode(map)
-        } catch {
-            throw LocalSecretStoreError(error.localizedDescription)
-        }
-        // Write to a sibling temp file with 0600 permissions (O_EXCL | O_NOFOLLOW) before atomic rename
-        // so no partial, symlinked, or world-readable file ever touches disk.
-        let tmp = dir.appending(path: ".\(url.lastPathComponent).tmp.\(UUID().uuidString)")
-        let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
-        guard fd >= 0 else {
-            throw LocalSecretStoreError(String(cString: strerror(errno)))
-        }
-        var writeOK = true
-        data.withUnsafeBytes { raw in
-            var remaining = raw.count
-            var offset = 0
-            while remaining > 0 {
-                let n = Darwin.write(fd, raw.baseAddress!.advanced(by: offset), remaining)
-                if n <= 0 {
-                    writeOK = false
-                    break
-                }
-                offset += n
-                remaining -= n
-            }
-        }
-        _ = fchmod(fd, mode_t(0o600))
-        _ = close(fd)
-        guard writeOK else {
-            try? fm.removeItem(at: tmp)
-            throw LocalSecretStoreError("write failed")
-        }
-        if Darwin.rename(tmp.path, url.path) != 0 {
-            let err = String(cString: strerror(errno))
-            try? fm.removeItem(at: tmp)
-            throw LocalSecretStoreError(err)
-        }
-        // Exclude local API keys and OAuth tokens from Time Machine and cloud backups.
-        var targetURL = url
-        var resourceValues = URLResourceValues()
-        resourceValues.isExcludedFromBackup = true
-        try? targetURL.setResourceValues(resourceValues)
     }
 }

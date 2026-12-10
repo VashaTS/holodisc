@@ -59,6 +59,8 @@ public struct DiscProjectSnapshot: Codable, Sendable, Equatable {
         public var repeatCount: Int
         public var fillMode: String
         public var coverZoom: Double
+        public var coverOffsetXMm: Double
+        public var coverOffsetYMm: Double
         public var carrierPeriodUm: Double
         public var spectralTint: String
         public var stereoViewMask: Int
@@ -87,6 +89,8 @@ public struct DiscProjectSnapshot: Codable, Sendable, Equatable {
             repeatCount = layer.repeatCount
             fillMode = layer.fillMode.rawValue
             coverZoom = DiscProjectSnapshot.rounded(layer.coverZoom)
+            coverOffsetXMm = DiscProjectSnapshot.rounded(layer.coverOffsetXMm)
+            coverOffsetYMm = DiscProjectSnapshot.rounded(layer.coverOffsetYMm)
             carrierPeriodUm = DiscProjectSnapshot.rounded(layer.carrierPeriodUm, places: 1000)
             spectralTint = layer.spectralTint.rawValue
             stereoViewMask = Int(layer.stereoViewMask)
@@ -159,6 +163,7 @@ public enum DiscDesignBounds {
     public static let scale = 2.0...48.0
     /// Zoom multiplier for `.cover` placement (`1.0` spans the full 116 mm disc diameter).
     public static let coverZoom = DiscLayer.coverZoomRange
+    public static let coverOffsetMm = DiscLayer.coverOffsetRange
     public static let depthScale = DiscLayer.depthScaleRange
     public static let zOffsetMm = DiscLayer.zOffsetRange
     public static let curveStrength = 0.0...1.0
@@ -692,13 +697,16 @@ public struct DiscDesignPlacement: Sendable, Equatable {
     public var stereoViewMask: Int?
     public var fillMode: String?
     public var coverZoom: Double?
+    public var coverOffsetXMm: Double?
+    public var coverOffsetYMm: Double?
 
     public init(radiusMm: Double? = nil, angleDeg: Double? = nil, scale: Double? = nil, rotationDeg: Double? = nil,
                 yaw3DDeg: Double? = nil, pitch3DDeg: Double? = nil, roll3DDeg: Double? = nil,
                 depthScale: Double? = nil, zOffsetMm: Double? = nil, curveAroundDisc: Bool? = nil,
                 curveStrength: Double? = nil, symmetryMode: String? = nil, repeatCount: Int? = nil,
                 carrierPeriodUm: Double? = nil, spectralTint: String? = nil, stereoViewMask: Int? = nil,
-                fillMode: String? = nil, coverZoom: Double? = nil) {
+                fillMode: String? = nil, coverZoom: Double? = nil,
+                coverOffsetXMm: Double? = nil, coverOffsetYMm: Double? = nil) {
         self.radiusMm = radiusMm
         self.angleDeg = angleDeg
         self.scale = scale
@@ -717,6 +725,8 @@ public struct DiscDesignPlacement: Sendable, Equatable {
         self.stereoViewMask = stereoViewMask
         self.fillMode = fillMode
         self.coverZoom = coverZoom
+        self.coverOffsetXMm = coverOffsetXMm
+        self.coverOffsetYMm = coverOffsetYMm
     }
 
     init(fields f: DiscAgentFields) {
@@ -746,6 +756,8 @@ public struct DiscDesignPlacement: Sendable, Equatable {
         }
         fillMode = f.string("fillmode", "placementmode", "fitmode", "objectfit", "fill")
         coverZoom = f.double("coverzoom", "zoom", "zoomscale", "coverscale")
+        coverOffsetXMm = f.double("coveroffsetxmm", "coveroffsetx", "panxmm", "panx", "offsetxmm", "offsetx")
+        coverOffsetYMm = f.double("coveroffsetymm", "coveroffsety", "panymm", "pany", "offsetymm", "offsety")
     }
 
     func write(_ out: inout DiscAgentWriter) throws {
@@ -767,6 +779,8 @@ public struct DiscDesignPlacement: Sendable, Equatable {
         try out.put("stereoViewMask", stereoViewMask)
         try out.put("fillMode", fillMode)
         try out.put("coverZoom", coverZoom)
+        try out.put("coverOffsetXMm", coverOffsetXMm)
+        try out.put("coverOffsetYMm", coverOffsetYMm)
     }
 }
 
@@ -1492,6 +1506,8 @@ public enum DeferredAssetRequest: Sendable, Equatable, Identifiable {
         public var stereoViewMask: UInt8
         public var fillMode: LayerFillMode
         public var coverZoom: Double
+        public var coverOffsetXMm: Double
+        public var coverOffsetYMm: Double
 
         public init(radiusMm: Double, angleDeg: Double, scale: Double, rotationDeg: Double = 0,
                     yaw3DDeg: Double = 0, pitch3DDeg: Double = 0, roll3DDeg: Double = 0,
@@ -1499,7 +1515,8 @@ public enum DeferredAssetRequest: Sendable, Equatable, Identifiable {
                     curveAroundDisc: Bool = false, curveStrength: Double = 1, symmetryMode: SymmetryMode = .none,
                     repeatCount: Int = 1, carrierPeriodUm: Double = 1.19,
                     spectralTint: LayerSpectralTint = .neutral, stereoViewMask: UInt8 = 0xFF,
-                    fillMode: LayerFillMode = .ring, coverZoom: Double = 1.0) {
+                    fillMode: LayerFillMode = .ring, coverZoom: Double = 1.0,
+                    coverOffsetXMm: Double = 0.0, coverOffsetYMm: Double = 0.0) {
             self.radiusMm = radiusMm
             self.angleDeg = angleDeg
             self.scale = scale
@@ -1518,6 +1535,8 @@ public enum DeferredAssetRequest: Sendable, Equatable, Identifiable {
             self.stereoViewMask = stereoViewMask
             self.fillMode = fillMode
             self.coverZoom = DiscLayer.clampCoverZoom(coverZoom)
+            self.coverOffsetXMm = DiscLayer.clampCoverOffset(coverOffsetXMm)
+            self.coverOffsetYMm = DiscLayer.clampCoverOffset(coverOffsetYMm)
         }
 
         /// A layer with this placement (used for the stand-in and for the finished asset).
@@ -1527,7 +1546,8 @@ public enum DeferredAssetRequest: Sendable, Equatable, Identifiable {
                       depthScale: depthScale, zOffsetMm: zOffsetMm, curveAroundDisc: curveAroundDisc,
                       curveStrength: curveStrength, carrierPeriodUm: carrierPeriodUm, spectralTint: spectralTint,
                       stereoViewMask: stereoViewMask, repeatCount: repeatCount, symmetryMode: symmetryMode,
-                      fillMode: fillMode, coverZoom: coverZoom)
+                      fillMode: fillMode, coverZoom: coverZoom,
+                      coverOffsetXMm: coverOffsetXMm, coverOffsetYMm: coverOffsetYMm)
         }
     }
 
@@ -1681,9 +1701,13 @@ public enum DiscDesignEngine {
         public init(insertPlaceholders: Bool = true) { self.insertPlaceholders = insertPlaceholders }
     }
 
-    public static func apply(_ plan: DiscDesignPlan, to project: inout DiscProject,
-                             options: Options = Options()) -> DiscDesignApplyReport {
-        var run = Run(project: project, options: options)
+    public static func apply(
+        _ plan: DiscDesignPlan,
+        to project: inout DiscProject,
+        options: Options = Options(),
+        calibrationLookup: @escaping @Sendable (BluRayMediaPreset) -> Double = { SpiralCalibrationStore.shearTrimDeg(for: $0) }
+    ) -> DiscDesignApplyReport {
+        var run = Run(project: project, options: options, calibrationLookup: calibrationLookup)
         for (index, operation) in plan.operations.enumerated() {
             guard index < DiscDesignBounds.maxOperations else {
                 run.warn("The plan was long: only its first \(DiscDesignBounds.maxOperations) operations were applied.")
@@ -1941,6 +1965,7 @@ public enum DiscDesignEngine {
     private struct Run {
         var project: DiscProject
         let options: Options
+        let calibrationLookup: @Sendable (BluRayMediaPreset) -> Double
         /// Layers that were on the disc before this plan.
         let preexisting: Set<UUID>
         var added: [(id: UUID, kind: AddedKind)] = []
@@ -1955,9 +1980,10 @@ public enum DiscDesignEngine {
         var deferred: [DeferredAssetRequest] = []
         var warnings: [String] = []
 
-        init(project: DiscProject, options: Options) {
+        init(project: DiscProject, options: Options, calibrationLookup: @escaping @Sendable (BluRayMediaPreset) -> Double) {
             self.project = project
             self.options = options
+            self.calibrationLookup = calibrationLookup
             preexisting = Set(project.layers.map(\.id))
         }
 
@@ -2026,7 +2052,7 @@ public enum DiscDesignEngine {
             if let raw = op.mediaPreset, !DiscAgentText.key(raw).isEmpty {
                 if let preset = DiscDesignEngine.mediaPreset(named: raw) {
                     project.mediaPreset = preset
-                    project.spiralShearTrimDeg = SpiralCalibrationStore.shearTrimDeg(for: preset)
+                    project.spiralShearTrimDeg = calibrationLookup(preset)
                 } else {
                     warn("Unknown media preset “\(raw)”.")
                 }
@@ -2131,6 +2157,8 @@ public enum DiscDesignEngine {
             let curved = placement.curveAroundDisc ?? ((placement.curveStrength ?? 0) > 0)
             let fill = namedFillMode(placement.fillMode, on: label, fallback: defaults.fillMode) ?? defaults.fillMode
             let zoom = (placement.coverZoom ?? 1.0).clamped(to: DiscDesignBounds.coverZoom)
+            let coverX = (placement.coverOffsetXMm ?? 0.0).clamped(to: DiscDesignBounds.coverOffsetMm)
+            let coverY = (placement.coverOffsetYMm ?? 0.0).clamped(to: DiscDesignBounds.coverOffsetMm)
             let tint: LayerSpectralTint
             if let rawTint = placement.spectralTint, !DiscAgentText.key(rawTint).isEmpty {
                 if let parsed = DiscDesignEngine.spectralTint(named: rawTint) {
@@ -2159,7 +2187,8 @@ public enum DiscDesignEngine {
                 carrierPeriodUm: (placement.carrierPeriodUm ?? defaults.carrierPeriodUm)
                     .clamped(to: DiscDesignBounds.carrierPeriodUm),
                 spectralTint: tint, stereoViewMask: viewMask,
-                fillMode: fill, coverZoom: zoom)
+                fillMode: fill, coverZoom: zoom,
+                coverOffsetXMm: coverX, coverOffsetYMm: coverY)
         }
 
         private func cleanName(_ raw: String?, fallback: String) -> String {
@@ -2541,6 +2570,12 @@ public enum DiscDesignEngine {
             if let zoom = placement.coverZoom {
                 layer.coverZoom = zoom.clamped(to: DiscDesignBounds.coverZoom)
             }
+            if let ox = placement.coverOffsetXMm {
+                layer.coverOffsetXMm = ox.clamped(to: DiscDesignBounds.coverOffsetMm)
+            }
+            if let oy = placement.coverOffsetYMm {
+                layer.coverOffsetYMm = oy.clamped(to: DiscDesignBounds.coverOffsetMm)
+            }
             if let visible = op.isVisible { layer.isVisible = visible }
             if placement.symmetryMode != nil || placement.repeatCount != nil {
                 let named = namedSymmetry(placement.symmetryMode, on: layer.name, fallback: layer.symmetryMode)
@@ -2604,9 +2639,8 @@ public enum DiscDesignEngine {
                 warn("No layer matches “\(op.layerName ?? op.layerId ?? "?")” to mirror.")
                 return
             }
-            var layer = project.layers[idx]
-            layer.angleDeg = DiscLayer.normalizedAngle(180 - layer.angleDeg)
-            layer.rotationDeg = Self.rotation(-layer.rotationDeg)
+            var layer = project.layers[idx].mirrored(axis: .vertical)
+            layer.rotationDeg = Self.rotation(layer.rotationDeg)
             project.layers[idx] = layer
             markUpdated(layer.id, patched: true)
         }

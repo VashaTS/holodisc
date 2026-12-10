@@ -163,7 +163,6 @@ public struct AgentSubscriptionConfig: Codable, Sendable, Equatable {
 public final class AgentSubscriptionStore: Sendable {
     public static let shared = AgentSubscriptionStore()
 
-    private let lock = NSLock()
     private let fileURLProvider: @Sendable () -> URL
 
     public init(fileURL: URL? = nil, environment: [String: String] = ProcessInfo.processInfo.environment) {
@@ -179,22 +178,34 @@ public final class AgentSubscriptionStore: Sendable {
     public var fileURL: URL { fileURLProvider() }
 
     public func config(for provider: AgentSubscriptionProvider) -> AgentSubscriptionConfig {
-        lock.withLock {
-            loadAllUnlocked()[provider.rawValue] ?? AgentSubscriptionConfig()
+        let url = fileURLProvider()
+        return CanonicalFileLockRegistry.withLock(for: url) {
+            loadAllUnlocked(from: url)[provider.rawValue] ?? AgentSubscriptionConfig()
         }
     }
 
     public func save(_ config: AgentSubscriptionConfig, for provider: AgentSubscriptionProvider) {
-        lock.withLock {
-            var all = loadAllUnlocked()
+        let url = fileURLProvider()
+        CanonicalFileLockRegistry.withLock(for: url) {
+            var all: [String: AgentSubscriptionConfig]
+            switch AtomicSecureFile.readJSON([String: AgentSubscriptionConfig].self, from: url) {
+            case .missing:
+                all = [:]
+            case .loaded(let decoded):
+                all = decoded
+            case .unreadable:
+                // Never overwrite a corrupt or temporarily unreadable config file with a partial map.
+                return
+            }
             all[provider.rawValue] = config
-            saveAllUnlocked(all)
+            try? AtomicSecureFile.writeJSON(all, to: url, excludeFromBackup: false)
         }
     }
 
     public func allConfigs() -> [AgentSubscriptionProvider: AgentSubscriptionConfig] {
-        lock.withLock {
-            let raw = loadAllUnlocked()
+        let url = fileURLProvider()
+        return CanonicalFileLockRegistry.withLock(for: url) {
+            let raw = loadAllUnlocked(from: url)
             var out: [AgentSubscriptionProvider: AgentSubscriptionConfig] = [:]
             for provider in AgentSubscriptionProvider.allCases {
                 out[provider] = raw[provider.rawValue] ?? AgentSubscriptionConfig()
@@ -203,45 +214,11 @@ public final class AgentSubscriptionStore: Sendable {
         }
     }
 
-    private func loadAllUnlocked() -> [String: AgentSubscriptionConfig] {
-        guard let data = try? Data(contentsOf: fileURLProvider()),
-              let decoded = try? JSONDecoder().decode([String: AgentSubscriptionConfig].self, from: data) else {
+    private func loadAllUnlocked(from url: URL) -> [String: AgentSubscriptionConfig] {
+        guard case .loaded(let decoded) = AtomicSecureFile.readJSON([String: AgentSubscriptionConfig].self, from: url) else {
             return [:]
         }
         return decoded
-    }
-
-    private func saveAllUnlocked(_ map: [String: AgentSubscriptionConfig]) {
-        let url = fileURLProvider()
-        let dir = url.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        _ = Darwin.chmod(dir.path, mode_t(0o700))
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? enc.encode(map) else { return }
-        let tmp = dir.appending(path: ".\(url.lastPathComponent).tmp.\(UUID().uuidString)")
-        let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
-        guard fd >= 0 else { return }
-        var ok = true
-        data.withUnsafeBytes { raw in
-            var remaining = raw.count
-            var offset = 0
-            while remaining > 0 {
-                let n = Darwin.write(fd, raw.baseAddress!.advanced(by: offset), remaining)
-                if n <= 0 { ok = false; break }
-                offset += n
-                remaining -= n
-            }
-        }
-        _ = fchmod(fd, mode_t(0o600))
-        _ = close(fd)
-        if ok {
-            if Darwin.rename(tmp.path, url.path) != 0 {
-                try? FileManager.default.removeItem(at: tmp)
-            }
-        } else {
-            try? FileManager.default.removeItem(at: tmp)
-        }
     }
 }
 

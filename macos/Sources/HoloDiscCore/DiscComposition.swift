@@ -208,10 +208,19 @@ public struct DiscLayer: Sendable, Hashable, Identifiable {
     public var coverZoom: Double {
         didSet { coverZoom = Self.clampCoverZoom(coverZoom) }
     }
+    /// Horizontal pan offset in disc millimetres when `fillMode == .cover` (`0` = centered on spindle).
+    public var coverOffsetXMm: Double {
+        didSet { coverOffsetXMm = Self.clampCoverOffset(coverOffsetXMm) }
+    }
+    /// Vertical pan offset in disc millimetres when `fillMode == .cover` (`0` = centered on spindle).
+    public var coverOffsetYMm: Double {
+        didSet { coverOffsetYMm = Self.clampCoverOffset(coverOffsetYMm) }
+    }
 
     public static let repeatRange = 1...12
     public static let symmetrySpacingRange: ClosedRange<Double> = 0.15...1.5
     public static let coverZoomRange = 0.25...2.5
+    public static let coverOffsetRange: ClosedRange<Double> = -45.0...45.0
     public static let depthScaleRange: ClosedRange<Double> = 0.05...4.5
     public static let zOffsetRange: ClosedRange<Double> = -35.0...25.0
     static func clampRepeat(_ n: Int) -> Int { min(repeatRange.upperBound, max(repeatRange.lowerBound, n)) }
@@ -221,6 +230,9 @@ public struct DiscLayer: Sendable, Hashable, Identifiable {
     public static func clampCoverZoom(_ z: Double) -> Double {
         z.isFinite ? min(coverZoomRange.upperBound, max(coverZoomRange.lowerBound, z)) : 1.0
     }
+    public static func clampCoverOffset(_ v: Double) -> Double {
+        v.isFinite ? min(coverOffsetRange.upperBound, max(coverOffsetRange.lowerBound, v)) : 0.0
+    }
 
     public init(id: UUID = UUID(), name: String, content: LayerContent, radiusMm: Double = 41, angleDeg: Double = 90,
                 scale: Double = 9, rotationDeg: Double = 0, yaw3DDeg: Double = 0, pitch3DDeg: Double = 0,
@@ -228,7 +240,8 @@ public struct DiscLayer: Sendable, Hashable, Identifiable {
                 curveStrength: Double = 1, isVisible: Bool = true, carrierPeriodUm: Double = 1.19,
                 spectralTint: LayerSpectralTint = .neutral, stereoViewMask: UInt8 = 0xFF, repeatCount: Int = 1,
                 symmetryMode: SymmetryMode? = nil, symmetrySpacing: Double = 1.0,
-                fillMode: LayerFillMode = .ring, coverZoom: Double = 1.0) {
+                fillMode: LayerFillMode = .ring, coverZoom: Double = 1.0,
+                coverOffsetXMm: Double = 0.0, coverOffsetYMm: Double = 0.0) {
         let clampedRepeat = Self.clampRepeat(repeatCount)
         let mode = symmetryMode ?? (clampedRepeat > 1 ? .radial : .none)
         self.symmetryMode = mode
@@ -258,6 +271,8 @@ public struct DiscLayer: Sendable, Hashable, Identifiable {
         self.stereoViewMask = stereoViewMask
         self.fillMode = fillMode
         self.coverZoom = Self.clampCoverZoom(coverZoom)
+        self.coverOffsetXMm = Self.clampCoverOffset(coverOffsetXMm)
+        self.coverOffsetYMm = Self.clampCoverOffset(coverOffsetYMm)
     }
 
     public var kind: LayerKind {
@@ -470,16 +485,29 @@ public struct DiscLayer: Sendable, Hashable, Identifiable {
         return a < 0 ? a + 360 : a
     }
 
-    /// Mirror across the disc's horizontal (3 ↔ 9 o'clock) axis.
-    public func mirrored() -> DiscLayer {
+    public enum MirrorAxis: String, Sendable, Hashable {
+        /// Mirror across the disc's horizontal (3 ↔ 9 o'clock) axis.
+        case horizontal
+        /// Mirror across the disc's vertical (12 ↔ 6 o'clock) axis.
+        case vertical
+    }
+
+    /// Mirror across the requested disc axis (default `.horizontal`).
+    public func mirrored(axis: MirrorAxis = .horizontal) -> DiscLayer {
         var copy = self
-        copy.angleDeg = Self.normalizedAngle(-angleDeg)
-        copy.rotationDeg = -rotationDeg
-        if abs(copy.yaw3DDeg) > 1e-12 { copy.yaw3DDeg = -copy.yaw3DDeg }
-        if abs(copy.roll3DDeg) > 1e-12 { copy.roll3DDeg = -copy.roll3DDeg }
-        if case .curvedText3D(var spec) = content {
-            spec.flipForBottomArc.toggle()
-            copy.content = .curvedText3D(spec)
+        switch axis {
+        case .horizontal:
+            copy.angleDeg = Self.normalizedAngle(-angleDeg)
+            copy.rotationDeg = -rotationDeg
+            if abs(copy.yaw3DDeg) > 1e-12 { copy.yaw3DDeg = -copy.yaw3DDeg }
+            if abs(copy.roll3DDeg) > 1e-12 { copy.roll3DDeg = -copy.roll3DDeg }
+            if case .curvedText3D(var spec) = content {
+                spec.flipForBottomArc.toggle()
+                copy.content = .curvedText3D(spec)
+            }
+        case .vertical:
+            copy.angleDeg = Self.normalizedAngle(180 - angleDeg)
+            copy.rotationDeg = -rotationDeg
         }
         return copy
     }
@@ -558,10 +586,7 @@ public struct DiscLayer: Sendable, Hashable, Identifiable {
             if fillMode == .cover {
                 if case .model3D = content,
                    abs(yaw3DDeg) > 1e-9 || abs(pitch3DDeg) > 1e-9 || abs(roll3DDeg) > 1e-9 {
-                    let euler = simd_float4x4.rotationZ(Float(roll3DDeg * .pi / 180))
-                        * simd_float4x4.rotationX(Float(pitch3DDeg * .pi / 180))
-                        * simd_float4x4.rotationY(Float(yaw3DDeg * .pi / 180))
-                    mesh = mesh.transformed(euler)
+                    mesh = mesh.transformed(TriangleMesh.eulerRotation4x4(yawDeg: yaw3DDeg, pitchDeg: pitch3DDeg, rollDeg: roll3DDeg))
                 }
                 let (lo, hi) = mesh.bounds
                 let size = hi - lo
@@ -571,7 +596,8 @@ public struct DiscLayer: Sendable, Hashable, Identifiable {
                 let xyScale = baseCoverScale * Float(coverZoom)
                 // Keep physical sculptural Z relief proportional to the standard disc depth budget (~11.6 mm * local Z * depthScale).
                 let zScale = baseCoverScale * 0.20 * Float(depthScale)
-                let transform = simd_float4x4.rotationZ(Float(rotationDeg * .pi / 180))
+                let transform = simd_float4x4.translation(SIMD3(Float(coverOffsetXMm), Float(coverOffsetYMm), 0))
+                    * simd_float4x4.rotationZ(Float(rotationDeg * .pi / 180))
                     * simd_float4x4.scale(SIMD3(xyScale, xyScale, zScale))
                     * simd_float4x4.translation(SIMD3(-centerXY.x, -centerXY.y, -lo.z))
                 mesh = mesh.transformed(transform)
@@ -593,10 +619,7 @@ public struct DiscLayer: Sendable, Hashable, Identifiable {
                 * simd_float4x4.scale(SIMD3(s, s, s * Float(depthScale)))
             if case .model3D = content,
                abs(yaw3DDeg) > 1e-9 || abs(pitch3DDeg) > 1e-9 || abs(roll3DDeg) > 1e-9 {
-                let euler = simd_float4x4.rotationZ(Float(roll3DDeg * .pi / 180))
-                    * simd_float4x4.rotationX(Float(pitch3DDeg * .pi / 180))
-                    * simd_float4x4.rotationY(Float(yaw3DDeg * .pi / 180))
-                m = m * euler
+                m = m * TriangleMesh.eulerRotation4x4(yawDeg: yaw3DDeg, pitchDeg: pitch3DDeg, rollDeg: roll3DDeg)
             }
             var minZ = Float.infinity
             let count = mesh.positions.count
@@ -759,22 +782,25 @@ public enum HologramRenderStyle: String, Sendable, Hashable, Codable, CaseIterab
         }
     }
 
+    public static func decodeTolerant(_ raw: String) -> HologramRenderStyle? {
+        switch raw {
+        case "sculpted3D", "deepParallax": return .sculpted3D
+        case "stereoParallax3D": return .stereoParallax3D
+        case "crispHologram": return .crispHologram
+        default: return nil
+        }
+    }
+
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         let raw = try container.decode(String.self)
-        switch raw {
-        case "sculpted3D", "deepParallax":
-            self = .sculpted3D
-        case "stereoParallax3D":
-            self = .stereoParallax3D
-        case "crispHologram":
-            self = .crispHologram
-        default:
+        guard let decoded = Self.decodeTolerant(raw) else {
             throw DecodingError.dataCorruptedError(
                 in: container,
                 debugDescription: "Unknown HologramRenderStyle raw value: \(raw)"
             )
         }
+        self = decoded
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -1341,7 +1367,7 @@ public struct DiscProject: Sendable, Hashable {
         let g = BD.geometry
         let total = discClusters(activeOuterRadiusMm: activeOuterRadiusMm)
         let isTrimmed = trimUnusedOuterMargin && discSpan == .full && activeOuterRadiusMm != nil && total < BD.clustersPerLayer
-        let meta = overrideMeta ?? HybridISOLayout.estimatedMetadataClusters(self)
+        let meta = min(total, max(0, overrideMeta ?? HybridISOLayout.estimatedMetadataClusters(self)))
         let media = mediaClusters
         let metaRange = 0..<meta
         let mediaRange: Range<Int>

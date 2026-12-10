@@ -160,7 +160,7 @@ final class StudioModel {
     /// folder is redirected (tests, `--verify`), so such a run never reads
     /// or changes what the real app reopens.
     @ObservationIgnored private let defaults: UserDefaults?
-    @ObservationIgnored private var autosaveTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var autosaveTask: Task<Void, Never>?
     /// Counts the documents shown, so a late "Saving…" notice or async import
     /// of a document that is no longer open is dropped.
     @ObservationIgnored private var documentToken = 0
@@ -237,7 +237,7 @@ final class StudioModel {
     private(set) var burnProjectTitle: String = ""
     private(set) var burnField: HologramField?
     private(set) var burnFieldVersion = 0
-    @ObservationIgnored private var burnTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var burnTask: Task<Void, Never>?
 
     var isBurnActive: Bool { isBurning || burnTask != nil }
     var isBurnCompleted: Bool { burnProgress?.stage == .completed }
@@ -251,8 +251,8 @@ final class StudioModel {
         return physical.first
     }
     let burner = OpticalBurner()
-    private var driveMonitor: Task<Void, Never>?
-    private var probeTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var driveMonitor: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var probeTask: Task<Void, Never>?
     /// Largest cleanly separated frame count per light (computed once in the background).
     private(set) var cleanFrames: [Illuminant: Int] = [:]
     var status: String? {
@@ -276,7 +276,7 @@ final class StudioModel {
     var settingsCategory: SettingsCategory = .agents
     var focusAgentInputToken = 0
     var focusCurvedTextToken = 0
-    @ObservationIgnored private var statusClearTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var statusClearTask: Task<Void, Never>?
 
     let meshy = MeshyStudio()
     let depth = DepthStudio()
@@ -289,12 +289,27 @@ final class StudioModel {
     private(set) var history = StudioHistory<DiscProject>()
     private var applyingHistory = false
     private var lastChange = Date.distantPast
-    @ObservationIgnored private var previewPumpTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var previewPumpTask: Task<Void, Never>?
     @ObservationIgnored private var pendingPreviewSnapshot: DiscProject?
-    @ObservationIgnored private var draftFieldPumpTask: Task<Void, Never>?
-    @ObservationIgnored private var pendingDraftInput: (snapshot: DiscProject, placed: [TriangleMesh])?
-    @ObservationIgnored private var refineFieldTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var draftFieldPumpTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingDraftInput: (generation: UInt64, snapshot: DiscProject, placed: [TriangleMesh])?
+    @ObservationIgnored private nonisolated(unsafe) var refineFieldTask: Task<Void, Never>?
+    @ObservationIgnored private var recomputeGeneration: UInt64 = 0
+    @ObservationIgnored private var latestFullFieldGeneration: UInt64 = 0
+    @ObservationIgnored private nonisolated(unsafe) var exportTask: Task<Void, Never>?
     @ObservationIgnored private var pendingInteractiveSave = false
+
+    deinit {
+        driveMonitor?.cancel()
+        autosaveTask?.cancel()
+        previewPumpTask?.cancel()
+        draftFieldPumpTask?.cancel()
+        refineFieldTask?.cancel()
+        probeTask?.cancel()
+        burnTask?.cancel()
+        exportTask?.cancel()
+        statusClearTask?.cancel()
+    }
 
     /// `store` and `defaults` are injectable so a harness can run against a
     /// scratch folder; `restoresSession: false` starts from the starter disc.
@@ -796,7 +811,9 @@ final class StudioModel {
     }
 
     private func enqueueFieldUpdates(snapshot: DiscProject, placed: [TriangleMesh], debounce: Bool) {
-        pendingDraftInput = (snapshot, placed)
+        recomputeGeneration &+= 1
+        let generation = recomputeGeneration
+        pendingDraftInput = (generation, snapshot, placed)
         if draftFieldPumpTask == nil {
             draftFieldPumpTask = Task { [weak self] in
                 guard let self else { return }
@@ -806,6 +823,10 @@ final class StudioModel {
                         let d = AnimationComposer.compose(input.snapshot, placed: input.placed, options: .interactive)
                         return (d, d.activeOuterRadiusMm())
                     }.value
+                    guard !Task.isCancelled else { break }
+                    // Never overwrite a newer full-res field with an older in-flight draft.
+                    guard input.generation >= self.latestFullFieldGeneration,
+                          input.generation == self.recomputeGeneration else { continue }
                     self.field = draft
                     self.cachedActiveOuterRadiusMm = draftOuter
                     self.isFieldDraft = true
@@ -825,7 +846,8 @@ final class StudioModel {
                     : AnimationComposer.frameProjects(snapshot).map { MultiviewProjector.previewGeometry($0) }
                 return (field, frames, field.activeOuterRadiusMm())
             }.value
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, generation == self.recomputeGeneration else { return }
+            self.latestFullFieldGeneration = generation
             self.field = result.0
             self.framePreviews = result.1
             self.cachedActiveOuterRadiusMm = result.2
@@ -843,9 +865,9 @@ final class StudioModel {
     func ensureFullResField(burnMaster: Bool = false) async -> HologramField {
         let snapshot = project
         if burnMaster {
-            let placed = MultiviewProjector.placedMeshes(snapshot)
             return await Task.detached(priority: .userInitiated) {
-                AnimationComposer.compose(snapshot, placed: placed, options: .burnMaster)
+                let placed = MultiviewProjector.placedMeshes(snapshot)
+                return AnimationComposer.compose(snapshot, placed: placed, options: .burnMaster)
             }.value
         }
         if !isFieldDraft, fullFieldSnapshot == snapshot, !field.brightness.isEmpty { return field }
@@ -1376,7 +1398,7 @@ final class StudioModel {
 
     /// Mutates `project` without running deep mesh equality on the main thread
     /// or firing a duplicate `didSet` recompute.
-    private func mutateProject(debounce: Bool, deferAutosave: Bool = false, _ edit: (inout DiscProject) -> Void) {
+    private func mutateProject(debounce: Bool = false, deferAutosave: Bool = false, _ edit: (inout DiscProject) -> Void) {
         var next = project
         edit(&next)
         let previousAdopting = adoptingDocument
@@ -1468,7 +1490,8 @@ final class StudioModel {
         }
         let polar = DiscHitTester.polar(found.point)
         if layer.fillMode == .cover && layer.kind != .curvedText3D {
-            dragGrab = (layer.id, 0, layer.rotationDeg - polar.angleDeg, found.height, false)
+            // Direct canvas drag pans full-disc layers in disc XY mm (same feel as dragging spot layers).
+            dragGrab = (layer.id, layer.coverOffsetXMm - found.point.x, layer.coverOffsetYMm - found.point.y, found.height, false)
         } else if found.instance.mirrorLocalX {
             // Relative grab: dragging any copy moves the whole symmetry group. A mirrored
             // copy moves opposite in angle so the copy under the cursor tracks it.
@@ -1485,15 +1508,26 @@ final class StudioModel {
               let i = project.layers.firstIndex(where: { $0.id == grab.layer }) else { return }
         let polar = DiscHitTester.polar(p)
         if project.layers[i].fillMode == .cover && project.layers[i].kind != .curvedText3D {
-            var rot = (polar.angleDeg + grab.dAngle).truncatingRemainder(dividingBy: 360)
-            if rot > 180 { rot -= 360 } else if rot <= -180 { rot += 360 }
+            var ox = DiscLayer.clampCoverOffset(p.x + grab.dRadius)
+            var oy = DiscLayer.clampCoverOffset(p.y + grab.dAngle)
+            let prevXZero = abs(project.layers[i].coverOffsetXMm) < 1e-6
+            let prevYZero = abs(project.layers[i].coverOffsetYMm) < 1e-6
             if snapEnabled {
-                rot = (rot / PolarSnap.angleStepDeg).rounded() * PolarSnap.angleStepDeg
-                if rot <= -180 { rot += 360 }
+                let snapThreshold = 1.8
+                if abs(ox) <= snapThreshold { ox = 0 }
+                if abs(oy) <= snapThreshold { oy = 0 }
+                let hitNewCenterAxis = (ox == 0 && !prevXZero) || (oy == 0 && !prevYZero)
+                if hitNewCenterAxis {
+                    HapticManager.shared.alignment(throttled: true)
+                }
             }
             activeSnap = nil
-            guard project.layers[i].rotationDeg.bitPattern != rot.bitPattern else { return }
-            mutateProject(debounce: true, deferAutosave: true) { $0.layers[i].rotationDeg = rot }
+            guard project.layers[i].coverOffsetXMm.bitPattern != ox.bitPattern
+                    || project.layers[i].coverOffsetYMm.bitPattern != oy.bitPattern else { return }
+            mutateProject(debounce: true, deferAutosave: true) {
+                $0.layers[i].coverOffsetXMm = ox
+                $0.layers[i].coverOffsetYMm = oy
+            }
             return
         }
         let isText = project.layers[i].kind == .curvedText3D
@@ -1654,12 +1688,15 @@ final class StudioModel {
 
     func applyPreparedMeshTrim(_ trimmed: TriangleMesh, to layerID: UUID) {
         guard let idx = project.layers.firstIndex(where: { $0.id == layerID }) else { return }
+        let layerName = project.layers[idx].name
         checkpoint()
-        project.layers[idx].content = .model3D(trimmed)
-        project.layers[idx].yaw3DDeg = 0
-        project.layers[idx].pitch3DDeg = 0
-        project.layers[idx].roll3DDeg = 0
-        status = "Trimmed \(project.layers[idx].name) · \(trimmed.triangleCount) triangles"
+        mutateProject {
+            $0.layers[idx].content = .model3D(trimmed)
+            $0.layers[idx].yaw3DDeg = 0
+            $0.layers[idx].pitch3DDeg = 0
+            $0.layers[idx].roll3DDeg = 0
+        }
+        status = "Trimmed \(layerName) · \(trimmed.triangleCount) triangles"
     }
 
     func importDesign(_ url: URL) {
@@ -1695,10 +1732,12 @@ final class StudioModel {
                 var layer = DiscLayer(name: name, content: .design2D(frames[0], ReliefSettings()), radiusMm: 41,
                                       angleDeg: 270, scale: 13, depthScale: 1)
                 layer.carrierPeriodUm = 1.0
-                if let old = project.animation.flipbook?.layerID { project.layers.removeAll { $0.id == old } }
-                project.layers.append(layer)
-                project.animation.flipbook = Flipbook(name: name, frames: frames, layerID: layer.id)
-                project.animation.mode = .tiltFlipbook
+                mutateProject {
+                    if let old = $0.animation.flipbook?.layerID { $0.layers.removeAll { $0.id == old } }
+                    $0.layers.append(layer)
+                    $0.animation.flipbook = Flipbook(name: name, frames: frames, layerID: layer.id)
+                    $0.animation.mode = .tiltFlipbook
+                }
                 selection = layer.id
                 mode = .animate
                 status = "Flipbook \(name) · \(frames.count) frames on the tilt timeline"
@@ -1752,10 +1791,12 @@ final class StudioModel {
                 guard documentToken == token else { return }
                 checkpoint()
                 let incoming = Set(files.map(\.discPath))
-                project.mediaFiles.removeAll { incoming.contains($0.discPath) }
-                project.mediaFiles += files
-                if project.discSpan.fixedClusters.map({ $0 < project.minimumClusters }) ?? false {
-                    project.discSpan = .autoFit
+                mutateProject { next in
+                    next.mediaFiles.removeAll { incoming.contains($0.discPath) }
+                    next.mediaFiles += files
+                    if let fixed = next.discSpan.fixedClusters, fixed < next.minimumClusters {
+                        next.discSpan = .autoFit
+                    }
                 }
                 let target = crate.map { " to /\($0.folder)/" } ?? ""
                 status = "Added \(files.count) file\(files.count == 1 ? "" : "s")\(target) · \(formatBytes(project.mediaBytes)) total"
@@ -1951,12 +1992,19 @@ final class StudioModel {
         status = "Applied \(bp.volumeName) · title, arcs, \(bp.recommendedAnimation.motion.label) animation, liner notes"
     }
 
+    /// Public read-only token so async sheet/agent completions can verify the same document is still open.
+    var currentDocumentToken: Int { documentToken }
+
     func generateCenterpiece(prompt: String) {
+        let token = documentToken
         meshy.prompt = prompt
         meshy.includeOnDisc = true
         meshy.mode = .text
         showMeshySheet = true
-        meshy.generate { [weak self] url in self?.importModel(url, includeOnDisc: true, name: "Centerpiece", centerpiece: true) }
+        meshy.generate { [weak self] url in
+            guard let self, self.documentToken == token else { return }
+            self.importModel(url, includeOnDisc: true, name: "Centerpiece", centerpiece: true)
+        }
     }
 
     static var mixtapeDirectory: URL { HoloDiscPaths.mixtapes }
@@ -2160,24 +2208,28 @@ final class StudioModel {
     }
 
     func exportISO(to url: URL) {
+        guard exportTask == nil else { return }
         exportProgress = 0
         status = "Writing \(url.lastPathComponent)…"
-        Task {
-            status = "Building master hologram field…"
-            let snapshot = project
-            let masterField = await ensureFullResField(burnMaster: true)
-            status = "Writing \(url.lastPathComponent)…"
+        exportTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.exportTask = nil }
+            self.status = "Building master hologram field…"
+            let snapshot = self.project
+            let masterField = await self.ensureFullResField(burnMaster: true)
+            guard !Task.isCancelled else { self.exportProgress = nil; return }
+            self.status = "Writing \(url.lastPathComponent)…"
             let writer: HybridISOWriter
             do { writer = try HybridISOWriter(project: snapshot, field: masterField) } catch {
-                exportProgress = nil
-                return fail(error)
+                self.exportProgress = nil
+                return self.fail(error)
             }
             let progress = ProgressRelay()
             let name = url.lastPathComponent
             let total = writer.plan.totalClusters
-            let poll = Task { @MainActor in
+            let poll = Task { @MainActor [weak self] in
                 var eta = BurnETATracker(startTime: ProcessInfo.processInfo.systemUptime)
-                while !Task.isCancelled {
+                while !Task.isCancelled, let self {
                     let fraction = progress.fraction
                     let live = eta.update(at: ProcessInfo.processInfo.systemUptime,
                                           clustersWritten: Int(fraction * Double(total)), totalClusters: total)
@@ -2193,13 +2245,13 @@ final class StudioModel {
                     try writer.write(to: url) { done, total in progress.fraction = Double(done) / Double(total) }
                 }.value
                 poll.cancel()
-                exportProgress = nil
-                status = "Exported \(url.lastPathComponent) · \(formatBytes(writer.plan.totalBytes))"
+                self.exportProgress = nil
+                self.status = "Exported \(url.lastPathComponent) · \(formatBytes(writer.plan.totalBytes))"
                 NSWorkspace.shared.activateFileViewerSelecting([url])
             } catch {
                 poll.cancel()
-                exportProgress = nil
-                fail(error)
+                self.exportProgress = nil
+                self.fail(error)
             }
         }
     }
@@ -2419,7 +2471,7 @@ final class StudioModel {
         HapticManager.shared.alignment()
     }
 
-    func probeSelectedDrive() {
+    func probeSelectedDrive(retryAttempt: Int = 0) {
         guard !isBurning else { return }
         probeTask?.cancel()
         isProbingDrive = true
@@ -2427,24 +2479,28 @@ final class StudioModel {
         driveProbeError = nil
         let drive = selectedDrive
         let burner = burner
-        probeTask = Task {
+        probeTask = Task { [weak self] in
+            if retryAttempt > 0 {
+                try? await Task.sleep(for: .milliseconds(250 * retryAttempt))
+                guard !Task.isCancelled else { return }
+            }
             let result: Result<DiscProbe, Error>
             do { result = .success(try await burner.probe(drive)) } catch { result = .failure(error) }
-            // Same drive, not the same value: an eject refreshes the
-            // selection's media node while this probe waits behind it.
-            guard !Task.isCancelled, selectedDrive.id == drive.id, selectedDrive.isVirtual == drive.isVirtual
-            else { return }
-            isProbingDrive = false
+            guard let self, !Task.isCancelled,
+                  self.selectedDrive.id == drive.id,
+                  self.selectedDrive.isVirtual == drive.isVirtual else { return }
+            self.isProbingDrive = false
             switch result {
-            case .success(let probe): driveProbe = probe
+            case .success(let probe): self.driveProbe = probe
             case .failure(let error):
                 if error is CancellationError {
                     // The burner dropped this probe to hand the bus to a burn
-                    // or to an eject of another drive; that is not a drive
-                    // error. Ask again behind whatever took the queue.
-                    if !isBurning { probeSelectedDrive() }
+                    // or to an eject of another drive; retry with bounded backoff.
+                    if !self.isBurning, retryAttempt < 3 {
+                        self.probeSelectedDrive(retryAttempt: retryAttempt + 1)
+                    }
                 } else {
-                    driveProbeError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                    self.driveProbeError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 }
             }
         }
@@ -2519,8 +2575,12 @@ final class StudioModel {
     }
 
     func commitLamp() {
-        project.lightAzimuthDeg = render.lightAzimuthDeg
-        project.lightElevationDeg = render.lightElevationDeg
+        let az = render.lightAzimuthDeg
+        let el = render.lightElevationDeg
+        mutateProject {
+            $0.lightAzimuthDeg = az
+            $0.lightElevationDeg = el
+        }
     }
 }
 

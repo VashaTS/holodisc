@@ -60,13 +60,15 @@ public struct HologramField: Sendable, Hashable {
     /// Nearest-cell lookup at a design radius / angle (radians).
     @inline(__always)
     public func sample(radiusMm: Double, thetaRad: Double) -> (brightness: Float, layer: Int) {
-        guard radiusMm >= rMinMm, radiusMm < rMaxMm else { return (0, 255) }
+        guard radialBins > 0, angularBins > 0, rMaxMm > rMinMm,
+              radiusMm >= rMinMm, radiusMm < rMaxMm else { return (0, 255) }
         let ri = min(radialBins - 1, Int((radiusMm - rMinMm) / (rMaxMm - rMinMm) * Double(radialBins)))
         let twoPi = 2 * Double.pi
         var t = thetaRad.truncatingRemainder(dividingBy: twoPi)
         if t < 0 { t += twoPi }
         let ai = min(angularBins - 1, Int(t / twoPi * Double(angularBins)))
         let k = ri * angularBins + ai
+        guard k < brightness.count, k < layerIndex.count else { return (0, 255) }
         return (brightness[k], Int(layerIndex[k]))
     }
 
@@ -187,38 +189,28 @@ public enum MultiviewProjector {
         var coverage: Double
     }
 
-    /// O(1) content fingerprint for caching placed layer meshes without hashing megabytes of vertices.
+    /// Content fingerprint for caching placed layer meshes using a strided 64-bit FNV-1a
+    /// digest so interior mesh/bitmap edits never collide with stale cached geometry.
     public enum LayerContentFingerprint: Hashable, Sendable {
-        case model3D(posCount: Int, idxCount: Int, normCount: Int,
-                     p0: SIMD3<Float>, pMid: SIMD3<Float>, pLast: SIMD3<Float>,
-                     i0: UInt32, iLast: UInt32)
-        case design2D(width: Int, height: Int, settings: ReliefSettings,
-                      l0: UInt8, lMid: UInt8, lLast: UInt8, a0: UInt8, aLast: UInt8)
+        case model3D(posCount: Int, idxCount: Int, normCount: Int, digest: UInt64)
+        case design2D(width: Int, height: Int, settings: ReliefSettings, digest: UInt64)
         case curvedText3D(CurvedTextSpec)
 
         public init(_ content: LayerContent) {
             switch content {
             case .model3D(let mesh):
-                let pc = mesh.positions.count
-                let ic = mesh.indices.count
                 self = .model3D(
-                    posCount: pc, idxCount: ic, normCount: mesh.normals.count,
-                    p0: pc > 0 ? mesh.positions[0] : .zero,
-                    pMid: pc > 0 ? mesh.positions[pc >> 1] : .zero,
-                    pLast: pc > 0 ? mesh.positions[pc - 1] : .zero,
-                    i0: ic > 0 ? mesh.indices[0] : 0,
-                    iLast: ic > 0 ? mesh.indices[ic - 1] : 0
+                    posCount: mesh.positions.count,
+                    idxCount: mesh.indices.count,
+                    normCount: mesh.normals.count,
+                    digest: mesh.contentDigest
                 )
             case .design2D(let bmp, let settings):
-                let lc = bmp.luminance.count
-                let ac = bmp.alpha.count
                 self = .design2D(
-                    width: bmp.width, height: bmp.height, settings: settings,
-                    l0: lc > 0 ? bmp.luminance[0] : 0,
-                    lMid: lc > 0 ? bmp.luminance[lc >> 1] : 0,
-                    lLast: lc > 0 ? bmp.luminance[lc - 1] : 0,
-                    a0: ac > 0 ? bmp.alpha[0] : 0,
-                    aLast: ac > 0 ? bmp.alpha[ac - 1] : 0
+                    width: bmp.width,
+                    height: bmp.height,
+                    settings: settings,
+                    digest: bmp.contentDigest
                 )
             case .curvedText3D(let spec):
                 self = .curvedText3D(spec)
@@ -245,6 +237,8 @@ public enum MultiviewProjector {
         let repeatCount: Int
         let fillMode: LayerFillMode
         let coverZoomBits: UInt64
+        let coverOffsetXBits: UInt64
+        let coverOffsetYBits: UInt64
         let content: LayerContentFingerprint
 
         public init(_ layer: DiscLayer) {
@@ -265,6 +259,8 @@ public enum MultiviewProjector {
             repeatCount = layer.repeatCount
             fillMode = layer.fillMode
             coverZoomBits = layer.coverZoom.bitPattern
+            coverOffsetXBits = layer.coverOffsetXMm.bitPattern
+            coverOffsetYBits = layer.coverOffsetYMm.bitPattern
             content = LayerContentFingerprint(layer.content)
         }
     }
@@ -292,20 +288,37 @@ public enum MultiviewProjector {
 
         func get(_ key: PlacedMeshIdentity) -> TriangleMesh? {
             lock.lock(); defer { lock.unlock() }
-            return entries[key]
+            guard let mesh = entries[key] else { return nil }
+            if let idx = order.firstIndex(of: key), idx != order.count - 1 {
+                order.remove(at: idx)
+                order.append(key)
+            }
+            return mesh
         }
 
         func set(_ key: PlacedMeshIdentity, _ mesh: TriangleMesh) {
             lock.lock(); defer { lock.unlock() }
-            if entries[key] == nil {
-                order.append(key)
-                if order.count > capacity {
-                    let evicted = order.removeFirst()
-                    entries.removeValue(forKey: evicted)
-                }
+            if let idx = order.firstIndex(of: key) {
+                order.remove(at: idx)
             }
+            order.append(key)
             entries[key] = mesh
+            while order.count > capacity {
+                let evicted = order.removeFirst()
+                entries.removeValue(forKey: evicted)
+            }
         }
+
+        func clear() {
+            lock.lock(); defer { lock.unlock() }
+            entries.removeAll(keepingCapacity: true)
+            order.removeAll(keepingCapacity: true)
+        }
+    }
+
+    /// Clears cached placed layer meshes (for example after newly downloaded fonts register).
+    public static func clearPlacedMeshCache() {
+        PlacedMeshCache.shared.clear()
     }
 
     /// Fast synchronous O(N) cache lookup: returns every placed layer immediately when all
@@ -633,7 +646,6 @@ public enum MultiviewProjector {
         let layerViewMasks: [UInt8] = meshes.indices.map { li in
             li < project.layers.count ? project.layers[li].stereoViewMask : 0xFF
         }
-        let toPx: @Sendable (Double) -> Double = { v in (v + extent) / (2 * extent) * Double(G - 1) }
         let pxScale = Double(G - 1) / (2.0 * extent)
         let cosTable = (0..<angularBins).map { ai in cos((Double(ai) + 0.5) / Double(angularBins) * 2 * .pi) }
         let sinTable = (0..<angularBins).map { ai in sin((Double(ai) + 0.5) / Double(angularBins) * 2 * .pi) }
@@ -841,7 +853,6 @@ public enum MultiviewProjector {
                     }
                 }
             }
-            _ = toPx
             return StereoViewResult(brightness: vBrightness, layerIndex: vLayer, depthMm: vDepth,
                                     coverage: Double(covered) / Double(totalCells))
         }

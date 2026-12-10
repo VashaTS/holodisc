@@ -34,55 +34,46 @@ public enum MeshyError: Error, LocalizedError, Equatable {
 
 /// Resolves the Meshy API key without ever logging it: `MESHY_API_KEY` environment variable →
 /// local `0600` Settings credential store (`HoloDiscPaths.credentialsFile`).
-public final class MeshyCredentialStore: @unchecked Sendable {
+public final class MeshyCredentialStore: Sendable {
     public static let shared = MeshyCredentialStore()
     public static let storageKey = "meshy_api_key"
 
-    private let lock = NSLock()
-    private var cached: (key: String, source: MeshyCredentialSource)?
-    private let environment: [String: String]
-    private let secretStore: LocalSecretStore?
+    private let box: CachedCredentialBox<MeshyCredentialSource>
 
     public init(environment: [String: String] = ProcessInfo.processInfo.environment,
                 useLocalStore: Bool = true,
                 secretStore: LocalSecretStore? = nil) {
-        self.environment = environment
-        self.secretStore = useLocalStore ? (secretStore ?? LocalSecretStore(environment: environment)) : nil
+        self.box = CachedCredentialBox(
+            environment: environment,
+            envKeys: ["MESHY_API_KEY"],
+            storageKey: Self.storageKey,
+            useLocalStore: useLocalStore,
+            secretStore: secretStore,
+            envSource: .environment,
+            savedSource: .saved,
+            missingSource: .missing
+        )
     }
 
     /// Source of the cached key (does not trigger a lookup).
-    public var cachedSource: MeshyCredentialSource { lock.withLock { cached?.source ?? .missing } }
+    public var cachedSource: MeshyCredentialSource { box.cachedSource }
 
     public func resolve() throws -> (key: String, source: MeshyCredentialSource) {
-        if let hit = lock.withLock({ cached }) { return hit }
-        let found: (String, MeshyCredentialSource)?
-        if let env = environment["MESHY_API_KEY"]?.trimmingCharacters(in: .whitespacesAndNewlines), !env.isEmpty {
-            found = (env, .environment)
-        } else if let saved = secretStore?.read(key: Self.storageKey) {
-            found = (saved, .saved)
-        } else {
-            found = nil
-        }
-        guard let found else { throw MeshyError.missingKey }
-        lock.withLock { cached = (found.0, found.1) }
-        return (found.0, found.1)
+        try box.resolve { MeshyError.missingKey }
     }
 
     public func key() throws -> String { try resolve().key }
 
     public func save(_ key: String) throws {
-        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw MeshyError.missingKey }
-        if let secretStore {
-            do { try secretStore.write(trimmed, forKey: Self.storageKey) }
-            catch { throw MeshyError.badResponse }
-        }
-        lock.withLock { cached = (trimmed, .saved) }
+        try box.save(
+            key,
+            emptyError: { MeshyError.missingKey },
+            storageError: { LocalSecretStoreError($0.localizedDescription) }
+        )
     }
 
     public func forget() {
-        secretStore?.delete(key: Self.storageKey)
-        lock.withLock { cached = nil }
+        box.forget()
     }
 }
 

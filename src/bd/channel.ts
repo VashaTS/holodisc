@@ -78,45 +78,69 @@ for (let i = 0; i < 256; i++) {
 }
 
 const CLUSTER_KEY_BYTES = DATA_FRAME_BYTES * SECTORS_PER_CLUSTER;
-const clusterKeyCache = new Map<number, Uint8Array>();
+const sectorKeyCache = new Map<number, Uint8Array>();
 
-/**
- * Keystream for a whole cluster. The register is seeded from PSN >> 5 and
- * runs continuously across the 32 data frames; each key byte is the low byte
- * of the register, followed by eight shifts.
- */
-export function clusterKeystream(psn: number): Uint8Array {
+function cachedSectorKey(psn: number): Uint8Array {
   const seed = scramblerSeed(psn);
-  const cached = clusterKeyCache.get(seed);
+  const cached = sectorKeyCache.get(seed);
   if (cached) return cached;
-  const key = new Uint8Array(CLUSTER_KEY_BYTES);
+  const key = new Uint8Array(DATA_FRAME_BYTES);
   let state = seed;
-  for (let i = 0; i < CLUSTER_KEY_BYTES; i++) {
+  for (let i = 0; i < DATA_FRAME_BYTES; i++) {
     key[i] = state & 0xff;
     state = STEP8_HI[state >> 8] ^ STEP8_LO[state & 0xff];
   }
-  if (clusterKeyCache.size > 4096) clusterKeyCache.clear();
-  clusterKeyCache.set(seed, key);
+  if (sectorKeyCache.size > 4096) sectorKeyCache.clear();
+  sectorKeyCache.set(seed, key);
   return key;
+}
+
+/**
+ * ISO/IEC 30190 §13.4 data-frame scrambler mask. The register is seeded from
+ * PSN >> 5 and restarted at byte 0 for every data frame, so all 32 sectors of
+ * a cluster share one 2052-byte mask. Each key byte is the low byte of the
+ * register, followed by eight shifts.
+ */
+export function sectorKeystream(psn: number, byteCount = DATA_FRAME_BYTES): Uint8Array {
+  const n = Math.max(0, byteCount);
+  if (n <= DATA_FRAME_BYTES) return cachedSectorKey(psn).slice(0, n);
+  const key = new Uint8Array(n);
+  let state = scramblerSeed(psn);
+  for (let i = 0; i < n; i++) {
+    key[i] = state & 0xff;
+    state = STEP8_HI[state >> 8] ^ STEP8_LO[state & 0xff];
+  }
+  return key;
+}
+
+/**
+ * Keystream for a whole cluster: the §13.4 byte-0 mask repeated for each of
+ * the 32 data frames (2052 bytes apart).
+ */
+export function clusterKeystream(psn: number): Uint8Array {
+  const sec = cachedSectorKey(psn);
+  const out = new Uint8Array(CLUSTER_KEY_BYTES);
+  for (let s = 0; s < SECTORS_PER_CLUSTER; s++) out.set(sec, s * DATA_FRAME_BYTES);
+  return out;
 }
 
 /** Bit-serial reference keystream (slow; used to verify the table path). */
 export function scramblerKeystreamBitwise(psn: number, byteCount: number): Uint8Array {
   let state = scramblerSeed(psn);
-  const skip = (psn & (SECTORS_PER_CLUSTER - 1)) * DATA_FRAME_BYTES;
   const out = new Uint8Array(byteCount);
-  for (let i = 0; i < skip + byteCount; i++) {
-    if (i >= skip) out[i - skip] = state & 0xff;
+  for (let i = 0; i < byteCount; i++) {
+    out[i] = state & 0xff;
     for (let k = 0; k < 8; k++) state = scramblerStep(state);
   }
   return out;
 }
 
-/** Keystream bytes for the data frame at `psn` (starting at its first byte). */
+/**
+ * Keystream bytes for the data frame at `psn` (starting at its first byte;
+ * §13.4 resets the register for every frame).
+ */
 export function scramblerKeystream(psn: number, byteCount: number): Uint8Array {
-  const offset = (psn & (SECTORS_PER_CLUSTER - 1)) * DATA_FRAME_BYTES;
-  const key = clusterKeystream(psn);
-  if (offset + byteCount <= key.length) return key.slice(offset, offset + byteCount);
+  if (byteCount <= DATA_FRAME_BYTES) return sectorKeystream(psn, byteCount);
   return scramblerKeystreamBitwise(psn, byteCount);
 }
 
@@ -145,10 +169,9 @@ export function invertSectorScrambler(targetScrambled2048: Uint8Array, psn: numb
   if (targetScrambled2048.length !== BYTES_PER_SECTOR) {
     throw new RangeError(`expected ${BYTES_PER_SECTOR} bytes, got ${targetScrambled2048.length}`);
   }
-  const offset = (psn & (SECTORS_PER_CLUSTER - 1)) * DATA_FRAME_BYTES;
-  const key = clusterKeystream(psn);
+  const key = cachedSectorKey(psn);
   const payload = new Uint8Array(BYTES_PER_SECTOR);
-  for (let i = 0; i < BYTES_PER_SECTOR; i++) payload[i] = targetScrambled2048[i] ^ key[offset + i];
+  for (let i = 0; i < BYTES_PER_SECTOR; i++) payload[i] = targetScrambled2048[i] ^ key[i];
   return payload;
 }
 
@@ -159,9 +182,8 @@ export function invertSectorScramblerInto(
   out: Uint8Array,
   outOffset: number,
 ): void {
-  const offset = (psn & (SECTORS_PER_CLUSTER - 1)) * DATA_FRAME_BYTES;
-  const key = clusterKeystream(psn);
-  for (let i = 0; i < BYTES_PER_SECTOR; i++) out[outOffset + i] = target[i] ^ key[offset + i];
+  const key = cachedSectorKey(psn);
+  for (let i = 0; i < BYTES_PER_SECTOR; i++) out[outOffset + i] = target[i] ^ key[i];
 }
 
 export interface ScramblerVerification {

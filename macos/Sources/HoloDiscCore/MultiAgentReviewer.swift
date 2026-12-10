@@ -330,7 +330,11 @@ public struct MultiAgentReviewer: Sendable {
                 modelUsed = model
                 let prompt = HologramReviewPrompt.buildPrompt(pack: pack, focusNote: focusNote, includeFilePaths: false)
                 rawReply = try await chatGPT.reply(
-                    to: [ChatGPTPlanClient.Message(role: "user", content: prompt)],
+                    to: [ChatGPTPlanClient.Message(
+                        role: "user",
+                        content: prompt,
+                        imagePNGs: [pack.opticalMultiAnglePNG, pack.anaglyphDepthPNG]
+                    )],
                     model: model,
                     instructions: "Return strictly one valid JSON object matching the requested review schema."
                 )
@@ -358,7 +362,11 @@ public struct MultiAgentReviewer: Sendable {
                     modelUsed = model
                     let fallbackPrompt = HologramReviewPrompt.buildPrompt(pack: pack, focusNote: focusNote, includeFilePaths: false)
                     rawReply = try await chatClient.reply(
-                        to: [ChatGPTPlanClient.Message(role: "user", content: fallbackPrompt)],
+                        to: [ChatGPTPlanClient.Message(
+                            role: "user",
+                            content: fallbackPrompt,
+                            imagePNGs: [pack.opticalMultiAnglePNG, pack.anaglyphDepthPNG]
+                        )],
                         model: model,
                         instructions: "Return strictly one valid JSON object matching the requested review schema."
                     )
@@ -382,7 +390,11 @@ public struct MultiAgentReviewer: Sendable {
             modelUsed = model
             let prompt = HologramReviewPrompt.buildPrompt(pack: pack, focusNote: focusNote, includeFilePaths: false)
             rawReply = try await chatGPT.reply(
-                to: [ChatGPTPlanClient.Message(role: "user", content: prompt)],
+                to: [ChatGPTPlanClient.Message(
+                    role: "user",
+                    content: prompt,
+                    imagePNGs: [pack.opticalMultiAnglePNG, pack.anaglyphDepthPNG]
+                )],
                 model: model,
                 instructions: "Return strictly one valid JSON object matching the requested review schema."
             )

@@ -1065,7 +1065,8 @@ public extension HologramField {
 
     /// Cell index at a design radius / angle (nil outside the band).
     func cellIndex(radiusMm: Double, thetaRad: Double) -> Int? {
-        guard radiusMm >= rMinMm, radiusMm < rMaxMm else { return nil }
+        guard radialBins > 0, angularBins > 0, rMaxMm > rMinMm,
+              radiusMm >= rMinMm, radiusMm < rMaxMm else { return nil }
         let ri = min(radialBins - 1, Int((radiusMm - rMinMm) / (rMaxMm - rMinMm) * Double(radialBins)))
         let twoPi = 2 * Double.pi
         var t = thetaRad.truncatingRemainder(dividingBy: twoPi)
@@ -1186,51 +1187,66 @@ public enum AnimationComposer {
         let solver = TiltAnimationSolver(illuminant: project.animation.illuminant)
         let levelValues = tiltShadingLevels
 
-        // Quantize each cell's K-frame shaded brightness into 4 levels (2 bits/frame,
+        // Quantize each cell's K-frame shaded brightness into up to 4 levels (2 bits/frame,
         // fitting up to 16 frames cleanly in UInt32) so 3D bright/mid/shadow relief
-        // survives tilt multiplexing rather than flattening into binary silhouettes.
-        var table: [UInt32: UInt16] = [0: 0]
+        // survives tilt multiplexing. If unique combinations exceed UInt16.max, step down
+        // quantization resolution (4 -> 3 -> 2 levels) rather than dropping cells to dark.
+        let quantModes: [(thresholds: [Float], levels: [Double])] = [
+            ([0.05, 0.38, 0.68], levelValues),
+            ([0.05, 0.50], [0.0, 0.55, 1.0, 1.0]),
+            ([0.12], [0.0, 1.0, 1.0, 1.0]),
+        ]
         var uniqueKeys: [UInt32] = [0]
         var index = [UInt16](repeating: 0, count: out.brightness.count)
-        for c in out.brightness.indices where out.mediaMask[c] == 0 {
-            var key: UInt32 = 0
-            var owner: UInt8 = 255
-            var bestB: Float = 0.05
-            for f in 0..<k {
-                let b = frames[f].brightness[c]
-                let q: UInt32
-                if b < 0.05 {
-                    q = 0
-                } else if b < 0.38 {
-                    q = 1
-                } else if b < 0.68 {
-                    q = 2
-                } else {
-                    q = 3
-                }
-                if q > 0 {
-                    key |= q << UInt32(2 * f)
-                    if b >= bestB {
-                        bestB = b
-                        owner = frames[f].layerIndex[c]
+        var chosenLevels = levelValues
+
+        for mode in quantModes {
+            var table: [UInt32: UInt16] = [0: 0]
+            var keys: [UInt32] = [0]
+            var candidateIndex = [UInt16](repeating: 0, count: out.brightness.count)
+            var overflowed = false
+
+            for c in out.brightness.indices where out.mediaMask[c] == 0 {
+                var key: UInt32 = 0
+                var owner: UInt8 = 255
+                var bestB: Float = mode.thresholds[0]
+                for f in 0..<k {
+                    let b = frames[f].brightness[c]
+                    var q: UInt32 = 0
+                    for t in mode.thresholds where b >= t { q += 1 }
+                    if q > 0 {
+                        key |= q << UInt32(2 * f)
+                        if b >= bestB {
+                            bestB = b
+                            owner = frames[f].layerIndex[c]
+                        }
                     }
                 }
+                out.layerIndex[c] = owner
+                guard key != 0 else { continue }
+                if let id = table[key] {
+                    candidateIndex[c] = id
+                } else if keys.count < Int(UInt16.max) {
+                    let id = UInt16(keys.count)
+                    table[key] = id
+                    keys.append(key)
+                    candidateIndex[c] = id
+                } else {
+                    overflowed = true
+                    break
+                }
             }
-            out.layerIndex[c] = owner
-            guard key != 0 else { continue }
-            if let id = table[key] {
-                index[c] = id
-            } else if uniqueKeys.count < Int(UInt16.max) {
-                let id = UInt16(uniqueKeys.count)
-                table[key] = id
-                uniqueKeys.append(key)
-                index[c] = id
-            }
+
+            uniqueKeys = keys
+            index = candidateIndex
+            chosenLevels = mode.levels
+            if !overflowed { break }
         }
 
         let uniqueCount = uniqueKeys.count
         let solvedSlots = WeightSlots(count: uniqueCount, columns: solver.model.columns)
         let immutableKeys = uniqueKeys
+        let activeLevels = chosenLevels
         if uniqueCount > 1 {
             DispatchQueue.concurrentPerform(iterations: uniqueCount - 1) { offset in
                 let id = offset + 1
@@ -1238,7 +1254,7 @@ public enum AnimationComposer {
                 var intensities = [Double](repeating: 0, count: k)
                 for f in 0..<k {
                     let q = Int((packed >> UInt32(2 * f)) & 0b11)
-                    intensities[f] = levelValues[q]
+                    intensities[f] = activeLevels[q]
                 }
                 solvedSlots.set(id, solver.solve(intensities: intensities).map(Float.init))
             }

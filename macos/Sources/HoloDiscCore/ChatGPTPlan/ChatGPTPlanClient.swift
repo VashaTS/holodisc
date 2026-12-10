@@ -10,9 +10,40 @@ public struct ChatGPTPlanClient: Sendable {
     public struct Message: Encodable, Sendable {
         public let role: String
         public let content: String
-        public init(role: String, content: String) {
+        public let imagePNGs: [Data]
+
+        public init(role: String, content: String, imagePNGs: [Data] = []) {
             self.role = role
             self.content = content
+            self.imagePNGs = imagePNGs
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case role, content
+        }
+
+        private struct ContentPart: Encodable {
+            let type: String
+            let text: String?
+            let image_url: String?
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(role, forKey: .role)
+            if imagePNGs.isEmpty {
+                try container.encode(content, forKey: .content)
+            } else {
+                var parts: [ContentPart] = [ContentPart(type: "input_text", text: content, image_url: nil)]
+                for png in imagePNGs where !png.isEmpty {
+                    parts.append(ContentPart(
+                        type: "input_image",
+                        text: nil,
+                        image_url: "data:image/png;base64,\(png.base64EncodedString())"
+                    ))
+                }
+                try container.encode(parts, forKey: .content)
+            }
         }
     }
 

@@ -87,6 +87,80 @@ struct SplatImportPrepTests {
         #expect(cropped.triangleCount < fullCount)
     }
 
+    @Test("SplatPrepMaskOp marqueeKeep, marqueeErase, and brushErase filter splats and meshes from orbited camera angles")
+    func prepMasksFilterSplatsAndMeshesAtOrbitedAngles() throws {
+        // Two separated clusters along X: left subject at x = -0.55, right clutter at x = +0.55
+        var splats: [GaussianSplatPoint] = []
+        for ix in -1...1 {
+            for iy in -1...1 {
+                splats.append(GaussianSplatPoint(
+                    position: SIMD3(-0.55 + Float(ix) * 0.06, Float(iy) * 0.06, 0.0),
+                    scale: SIMD3(repeating: 0.04),
+                    opacity: 0.9,
+                    luminance: 0.85
+                ))
+                splats.append(GaussianSplatPoint(
+                    position: SIMD3(0.55 + Float(ix) * 0.06, Float(iy) * 0.06, 0.0),
+                    scale: SIMD3(repeating: 0.04),
+                    opacity: 0.9,
+                    luminance: 0.85
+                ))
+            }
+        }
+
+        let camYaw = 35.0
+        let camPitch = 18.0
+        let baseline = try GaussianSplatImporter.buildHologramMesh(
+            from: splats,
+            options: GaussianSplatImportOptions(maxSplats: 200, minOpacity: 0.1, outlierTrimFraction: 0)
+        )
+        // Project the two cluster centers under the orbited camera (remembering buildHologramMesh
+        // normalizes the point cloud around the origin and spans [-1, 1]).
+        let leftProj = SplatCropBox.projectNormalized(SIMD3(-0.9, 0, 0), camYawDeg: camYaw, camPitchDeg: camPitch).xy
+        let rightProj = SplatCropBox.projectNormalized(SIMD3(0.9, 0, 0), camYawDeg: camYaw, camPitchDeg: camPitch).xy
+
+        // 1. Marquee Keep around left cluster discards right cluster
+        let keepLeft = SplatPrepMaskOp.marqueeKeep(
+            minX: leftProj.x - 0.35, maxX: leftProj.x + 0.35,
+            minY: leftProj.y - 0.35, maxY: leftProj.y + 0.35,
+            camYawDeg: camYaw, camPitchDeg: camPitch
+        )
+        let keptMesh = try GaussianSplatImporter.buildHologramMesh(
+            from: splats,
+            options: GaussianSplatImportOptions(maxSplats: 200, minOpacity: 0.1, outlierTrimFraction: 0, masks: [keepLeft])
+        )
+        #expect(keptMesh.triangleCount > 0)
+        #expect(keptMesh.triangleCount < baseline.triangleCount)
+
+        // 2. Brush Erase over right cluster removes it while keeping left cluster
+        let brushRight = SplatPrepMaskOp.brushErase(
+            points: [rightProj],
+            radius: 0.35,
+            camYawDeg: camYaw,
+            camPitchDeg: camPitch
+        )
+        let brushedMesh = try GaussianSplatImporter.buildHologramMesh(
+            from: splats,
+            options: GaussianSplatImportOptions(maxSplats: 200, minOpacity: 0.1, outlierTrimFraction: 0, masks: [brushRight])
+        )
+        #expect(brushedMesh.triangleCount > 0)
+        #expect(brushedMesh.triangleCount < baseline.triangleCount)
+
+        // 3. TriangleMesh.cropped supports marqueeErase from an orbited angle
+        var twoCubes = ShapeLibrary.cube().affine(scale: SIMD3(repeating: 0.2), translation: SIMD3(-0.7, 0, 0))
+        twoCubes.append(ShapeLibrary.cube().affine(scale: SIMD3(repeating: 0.2), translation: SIMD3(0.7, 0, 0)))
+        let normTwoCubes = twoCubes.normalized()
+        let rightCubeProj = SplatCropBox.projectNormalized(SIMD3(0.8, 0, 0), camYawDeg: camYaw, camPitchDeg: camPitch).xy
+        let eraseRight = SplatPrepMaskOp.marqueeErase(
+            minX: rightCubeProj.x - 0.45, maxX: rightCubeProj.x + 0.45,
+            minY: rightCubeProj.y - 0.45, maxY: rightCubeProj.y + 0.45,
+            camYawDeg: camYaw, camPitchDeg: camPitch
+        )
+        let croppedMesh = normTwoCubes.cropped(crop: SplatCropBox(), masks: [eraseRight])
+        #expect(croppedMesh.triangleCount > 0)
+        #expect(croppedMesh.triangleCount < normTwoCubes.triangleCount)
+    }
+
     @Test("Opposing studio fill prevents extreme side-lighting from collapsing opposite stereo views")
     func sideLightPreservesOppositeStereoViews() {
         var project = DiscProject(title: "SideLitSphere")

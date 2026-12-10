@@ -71,6 +71,7 @@ final class GoogleFontLibrary {
 
     private(set) var googleFonts: [GoogleFontEntry] = GoogleFontLibrary.fallbackCatalog
     private(set) var systemFonts: [String] = []
+    @ObservationIgnored private var systemFontSet: Set<String> = []
     private(set) var installedGoogleFamilies: Set<String> = []
     private(set) var downloadingFamilies: Set<String> = []
     private(set) var isLoadingCatalog = false
@@ -83,6 +84,7 @@ final class GoogleFontLibrary {
         systemFonts = NSFontManager.shared.availableFontFamilies.sorted {
             $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
         }
+        systemFontSet = Set(systemFonts)
         registerCachedFonts()
     }
 
@@ -107,10 +109,12 @@ final class GoogleFontLibrary {
             else { continue }
             var registeredAny = false
             for file in files where ["ttf", "otf"].contains(file.pathExtension.lowercased()) {
-                if CTFontManagerRegisterFontsForURL(file as CFURL, .process, nil) {
+                var cfError: Unmanaged<CFError>?
+                if CTFontManagerRegisterFontsForURL(file as CFURL, .process, &cfError) {
                     registeredAny = true
-                } else {
-                    registeredAny = true // Already registered in this process
+                } else if let err = cfError?.takeRetainedValue(),
+                          CFErrorGetCode(err) == CTFontManagerError.alreadyRegistered.rawValue {
+                    registeredAny = true
                 }
             }
             if registeredAny, let familyName, !familyName.isEmpty {
@@ -125,7 +129,7 @@ final class GoogleFontLibrary {
 
     func isInstalled(_ family: String) -> Bool {
         installedGoogleFamilies.contains(family)
-            || systemFonts.contains(family)
+            || systemFontSet.contains(family)
     }
 
     /// Loads the full Google Fonts directory (cached locally for 7 days, offline fallback always ready).

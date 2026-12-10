@@ -202,14 +202,7 @@ public final class ImageGenCredentialStore: Sendable {
         var delete: @Sendable () -> Void
     }
 
-    private struct State: Sendable {
-        var cached: (key: String, source: ImageGenCredentialSource)?
-        var revision = 0
-    }
-
-    private let state = OSAllocatedUnfairLock(initialState: State())
-    private let environment: [String: String]
-    private let storage: Storage?
+    private let box: CachedCredentialBox<ImageGenCredentialSource>
 
     public convenience init(environment: [String: String] = ProcessInfo.processInfo.environment,
                             useLocalStore: Bool = true,
@@ -232,28 +225,22 @@ public final class ImageGenCredentialStore: Sendable {
     }
 
     init(environment: [String: String], storage: Storage?) {
-        self.environment = environment
-        self.storage = storage
+        self.box = CachedCredentialBox(
+            environment: environment,
+            envKeys: [Self.environmentKey, "GOOGLE_API_KEY"],
+            storage: storage.map { CachedCredentialBox.Storage(read: $0.read, write: $0.write, delete: $0.delete) },
+            envSource: .environment,
+            savedSource: .saved,
+            missingSource: .missing
+        )
     }
 
     /// Source of the cached key (does not trigger a lookup).
-    public var cachedSource: ImageGenCredentialSource { state.withLock { $0.cached?.source ?? .missing } }
+    public var cachedSource: ImageGenCredentialSource { box.cachedSource }
 
     /// The key and where it came from. Throws `ImageGenError.missingKey` when no source has a key.
     public func resolve() throws -> (key: String, source: ImageGenCredentialSource) {
-        while true {
-            let (hit, revision) = state.withLock { ($0.cached, $0.revision) }
-            if let hit { return hit }
-            let found = lookUp()
-            let isCurrent = state.withLock { current in
-                guard current.revision == revision else { return false }
-                if let found { current.cached = found }
-                return true
-            }
-            guard isCurrent else { continue }
-            guard let found else { throw ImageGenError.missingKey }
-            return found
-        }
+        try box.resolve { ImageGenError.missingKey }
     }
 
     /// The key alone; see `resolve()`.
@@ -261,48 +248,24 @@ public final class ImageGenCredentialStore: Sendable {
 
     /// Saves the trimmed key to the local `0600` credential store and caches it as `.saved`.
     public func save(_ key: String) throws {
-        guard let trimmed = Self.nonEmpty(key) else { throw ImageGenError.missingKey }
-        if let storage {
-            do { try storage.write(trimmed) }
-            catch { throw ImageGenStorageError(error.localizedDescription) }
-        }
-        state.withLock {
-            $0.cached = (trimmed, .saved)
-            $0.revision += 1
-        }
+        try box.save(
+            key,
+            emptyError: { ImageGenError.missingKey },
+            storageError: { ImageGenStorageError($0.localizedDescription) }
+        )
         if self === Self.shared { GeminiCredentialStore.shared.invalidateCache() }
     }
 
     /// Deletes the saved key and clears the cache. An environment variable resolves again.
     public func forget() {
-        storage?.delete()
-        state.withLock {
-            $0.cached = nil
-            $0.revision += 1
-        }
+        box.forget()
         if self === Self.shared { GeminiCredentialStore.shared.invalidateCache() }
     }
 
     /// Clears only the in-memory cached key so a key saved or forgotten through
     /// `GeminiCredentialStore` is picked up on the next resolution.
     public func invalidateCache() {
-        state.withLock {
-            $0.cached = nil
-            $0.revision += 1
-        }
-    }
-
-    private func lookUp() -> (key: String, source: ImageGenCredentialSource)? {
-        if let key = Self.nonEmpty(environment[Self.environmentKey]) ?? Self.nonEmpty(environment["GOOGLE_API_KEY"]) {
-            return (key, .environment)
-        }
-        if let key = Self.nonEmpty(storage?.read()) { return (key, .saved) }
-        return nil
-    }
-
-    private static func nonEmpty(_ value: String?) -> String? {
-        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
-        return trimmed
+        box.invalidateCache()
     }
 }
 
@@ -331,14 +294,7 @@ public final class AIGatewayCredentialStore: Sendable {
         var delete: @Sendable () -> Void
     }
 
-    private struct State: Sendable {
-        var cached: (key: String, source: AIGatewayCredentialSource)?
-        var revision = 0
-    }
-
-    private let state = OSAllocatedUnfairLock(initialState: State())
-    private let environment: [String: String]
-    private let storage: Storage?
+    private let box: CachedCredentialBox<AIGatewayCredentialSource>
 
     public convenience init(environment: [String: String] = ProcessInfo.processInfo.environment,
                             useLocalStore: Bool = true,
@@ -361,28 +317,22 @@ public final class AIGatewayCredentialStore: Sendable {
     }
 
     init(environment: [String: String], storage: Storage?) {
-        self.environment = environment
-        self.storage = storage
+        self.box = CachedCredentialBox(
+            environment: environment,
+            envKeys: [Self.environmentKey, Self.secondaryEnvironmentKey],
+            storage: storage.map { CachedCredentialBox.Storage(read: $0.read, write: $0.write, delete: $0.delete) },
+            envSource: .environment,
+            savedSource: .saved,
+            missingSource: .missing
+        )
     }
 
     /// Source of the cached key (does not trigger a lookup).
-    public var cachedSource: AIGatewayCredentialSource { state.withLock { $0.cached?.source ?? .missing } }
+    public var cachedSource: AIGatewayCredentialSource { box.cachedSource }
 
     /// The key and where it came from. Throws `ImageGenError.missingKey` when no source has a key.
     public func resolve() throws -> (key: String, source: AIGatewayCredentialSource) {
-        while true {
-            let (hit, revision) = state.withLock { ($0.cached, $0.revision) }
-            if let hit { return hit }
-            let found = lookUp()
-            let isCurrent = state.withLock { current in
-                guard current.revision == revision else { return false }
-                if let found { current.cached = found }
-                return true
-            }
-            guard isCurrent else { continue }
-            guard let found else { throw ImageGenError.missingKey }
-            return found
-        }
+        try box.resolve { ImageGenError.missingKey }
     }
 
     public func key() throws -> String { try resolve().key }
@@ -390,44 +340,19 @@ public final class AIGatewayCredentialStore: Sendable {
     public func optionalKey() -> String? { try? key() }
 
     public func save(_ key: String) throws {
-        guard let trimmed = Self.nonEmpty(key) else { throw ImageGenError.missingKey }
-        if let storage {
-            do { try storage.write(trimmed) }
-            catch { throw AIGatewayStorageError(error.localizedDescription) }
-        }
-        state.withLock {
-            $0.cached = (trimmed, .saved)
-            $0.revision += 1
-        }
+        try box.save(
+            key,
+            emptyError: { ImageGenError.missingKey },
+            storageError: { AIGatewayStorageError($0.localizedDescription) }
+        )
     }
 
     public func forget() {
-        storage?.delete()
-        state.withLock {
-            $0.cached = nil
-            $0.revision += 1
-        }
+        box.forget()
     }
 
     public func invalidateCache() {
-        state.withLock {
-            $0.cached = nil
-            $0.revision += 1
-        }
-    }
-
-    private func lookUp() -> (key: String, source: AIGatewayCredentialSource)? {
-        if let key = Self.nonEmpty(environment[Self.environmentKey])
-            ?? Self.nonEmpty(environment[Self.secondaryEnvironmentKey]) {
-            return (key, .environment)
-        }
-        if let key = Self.nonEmpty(storage?.read()) { return (key, .saved) }
-        return nil
-    }
-
-    private static func nonEmpty(_ value: String?) -> String? {
-        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
-        return trimmed
+        box.invalidateCache()
     }
 }
 
