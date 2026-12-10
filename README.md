@@ -6,7 +6,7 @@
 [![GitHub Stars](https://img.shields.io/github/stars/blosmo/holodisc?style=flat-square&color=F59E0B)](https://github.com/blosmo/holodisc/stargazers)
 [![Local-First: Zero Telemetry](https://img.shields.io/badge/Local--First-Zero%20Telemetry-10B981?style=flat-square)](https://www.holodisc.app/privacy/)
 
-**Burn real 3D rainbow holograms onto blank 25 GB Blu-ray discs** using an off-the-shelf USB Blu-ray writer.
+**Burn real 3D rainbow holograms onto blank 25 GB Blu-ray discs** using an off-the-shelf USB Blu-ray writer. A Windows 10/11 studio in `windows/` runs the same encoder, and the CLI can also target DVD±R and CD-R (lower quality than BD-R).
 
 Every bright pixel on a HoloDisc is a physical diffraction grating etched directly into the disc's `0.32 µm` ISO/IEC 30190 `1-7PP` spiral data track, splitting white LED light into full-spectrum 3D depth and smooth horizontal stereo parallax—no lasers or optical tables required.
 
@@ -46,16 +46,68 @@ cd macos
 
 See [macos/README.md](macos/README.md) for architecture details, `.holodisc` project bundles, and optional Bring-Your-Own-Key (BYOK) AI configuration (Apache-2.0 Depth Anything V2 Core ML, Gemini, Meshy 3D, ChatGPT).
 
-### CLI & BD-R Optical Encoder (`src/bd/`, `src/cli/`)
+### CLI & optical encoder (`src/bd/`, `src/cli/`)
 
-Requires Node.js 22+:
+Requires Node.js 22+. The repo's `.npmrc` sets `legacy-peer-deps=true` so install succeeds on npm 10.
 
 ```bash
 npm install
 npm test
 npm run typecheck
 npm run holodisc -- --help
+npm run holodisc -- media
+npm run holodisc -- encode --media bd --model star --clusters 64 --out holodisc.iso
 ```
+
+`--media bd`, `--media dvd` or `--media cd` selects the blank. A path after `--media` still mounts a file or folder onto the image (`./bd` if the file is literally named `bd`). `--image photo.png` (PNG, binary PGM or HDB1) and `--depth depth.png` build the hologram from a picture. `--project Folder.holodisc` reads a macOS project package.
+
+On Windows the printed burn line is `HoloDiscBurn.exe` (IMAPI2). On macOS and Linux it stays `xorriso` / `cdrskin`. The drive defaults to `auto` on Windows and `/dev/sr0` elsewhere.
+
+### Windows studio (`windows/`)
+
+Windows 10/11 x64. The Swift/Metal macOS app is unchanged. The Windows app is an Electron shell around the same TypeScript encoder, plus a small .NET 8 helper that burns the ISO through IMAPI2.
+
+```bash
+# from the repo root, once
+npm install && npm test
+
+# IMAPI2 burner (Windows, or any OS with the .NET 8 SDK for a win-x64 publish)
+dotnet publish windows/burner/HoloDiscBurn.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o windows/burner/publish
+
+cd windows
+npm install
+npm run build          # local bundle: dist/main.js
+npm run dist           # NSIS installer + portable zip (on Windows)
+```
+
+GitHub Actions (`.github/workflows/windows.yml`) runs the TypeScript tests on `windows-latest`, publishes the burner, and uploads `HoloDisc-Windows-x64.exe` and the portable zip. A real disc burn is not part of CI: it needs a drive and a blank.
+
+What the Windows app does: import a PNG/PGM/HDB1 image (optional matching depth map), open a `.holodisc` folder, preview the annulus, encode an ISO, and burn BD-R, DVD+R, DVD-R or CD-R. The preview uses the same grating math as the CLI and shows DVD/CD as milkier and less colourful.
+
+What it does not do, because those pieces are Apple-only:
+
+| macOS studio | Windows |
+| --- | --- |
+| Metal live 3D studio, layers, curved text, relief | Annulus preview and a single image, model or first project asset |
+| Core ML Depth Anything V2 | A user-supplied depth image shifts views for parallax. The Apache-2.0 ONNX weights are not bundled; wiring ONNX Runtime is a follow-up, not a silent substitute |
+| Gemini, Meshy, ChatGPT, local agent CLIs | Not ported |
+| IOKit SCSI burner, defect-management control | IMAPI2 data burn. Some BD-R drives still enable defect management; the app warns about that |
+| DVD/CD in the SwiftUI app | Not added there, so the macOS build stays as it is. Use the CLI or Windows app |
+
+### DVD±R and CD-R
+
+BD-R remains the reference (0.32 µm pitch, 74.5 nm channel bit, 1-7PP, 405 nm / NA 0.85). The other profiles use the nominal figures from the standards:
+
+| | BD-R | DVD±R | CD-R |
+| --- | --- | --- | --- |
+| Standard | ISO/IEC 30190 | ECMA-267, ECMA-349, ECMA-359 | ECMA-130 (Red Book / Yellow Book Mode 1) |
+| Track pitch | 0.32 µm | 0.74 µm ± 0.03 µm | 1.6 µm ± 0.1 µm |
+| Channel bit | 74.5 nm | 133.3 nm ± 1.4 nm | 277.7 nm at 1.20 m/s and 4.3218 Mbit/s |
+| Modulation | 1-7PP, 2T–8T | EFM+ 8-to-16, 3T–11T (sync up to 14T) | EFM 8-to-14 + 3 merging bits, 3T–11T |
+| Optics | 405 nm, NA 0.85, 0.1 mm cover | 650 nm, NA 0.60, 0.6 mm, n 1.55 | 780 nm, NA 0.45, 1.2 mm, n 1.55 |
+| Data zone | r 24–58 mm, 12,219,392 sectors | r 24–58 mm; the image stops at 2,295,104 sectors so the spiral stays inside 58 mm (the usual 2,298,496 count sits a few hundredths of a millimetre past that in this model) | r 25–58 mm at 1.20 m/s, 336,096 sectors (about 74.7 minutes). A marketed 80-minute disc needs a longer channel bit or the outer buffer, which does not improve the hologram |
+
+DVD and CD are worse holograms. The coarser groove scatters visible light (the dark field goes milky), the shortest legal mark is longer, and a 25°–55° viewing cone sees fewer distinct hues — none for CD-R at the 1.20 m/s reference, because even a 3T+3T grating throws 550 nm at only about 19°. CD encoding is phase-1: bytes are chosen so EFM would draw the grating, but the drive's CIRC interleave still perturbs it. The CLI, the preview and the Windows disc picker all say this before you burn.
 
 ---
 

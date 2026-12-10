@@ -4,3 +4,8 @@ node_modules/
 macos/.build/
 macos/dist/
 macos/.swiftpm/
+windows/dist/
+windows/dist-package/
+windows/burner/bin/
+windows/burner/obj/
+windows/burner/publish/

@@ -20,7 +20,10 @@
  *   inside `volumeSpaceSize`, so the whole disc image is one sequential burn.
  */
 import { invertSectorScramblerInto, PRESET_BYTE_PATTERNS, type BytePattern } from "./channel";
+import { invertDvdScramblerInto } from "./dvdScrambler";
 import type { GratingCell } from "./gratingSolver";
+import { mediaPresetPatterns } from "./mediaGrating";
+import { fullDiscClusters, geometryFor, getMedia, type MediaId } from "./media";
 import {
   assignFileLbas,
   both16,
@@ -36,11 +39,9 @@ import {
 } from "./isoFs";
 import { sampleField, type MultiviewField } from "./multiview";
 import {
-  BD_GEOMETRY,
   BYTES_PER_SECTOR,
   CLUSTERS_PER_LAYER,
   FIRST_LAYER0_PSN,
-  INNER_RADIUS_MM,
   PAYLOAD_BYTES_PER_CLUSTER,
   SECTORS_PER_CLUSTER,
 } from "./params";
@@ -148,6 +149,8 @@ export interface IsoPlan {
   hologramRegion: DiscRegion;
   mediaFiles: PlannedMediaFile[];
   mediaBytes: number;
+  /** Blank the image is aimed at. Omitted in older callers; treated as BD-R. */
+  optical?: MediaId;
 }
 
 export interface IsoBuildOptions {
@@ -165,13 +168,21 @@ export interface IsoBuildOptions {
   createdAt?: Date;
   media?: readonly MediaFileInput[];
   mediaPosition?: MediaPosition;
+  /** Blank disc. Defaults to BD-R, which keeps the historical image layout. */
+  optical?: MediaId;
 }
 
-export type IsoPlanOptions = Pick<IsoBuildOptions, "mode" | "clusters" | "volumeId" | "media" | "mediaPosition" | "createdAt">;
+export type IsoPlanOptions = Pick<IsoBuildOptions, "mode" | "clusters" | "volumeId" | "media" | "mediaPosition" | "createdAt" | "optical">;
 
-export function calibrationBands(clusters: number, firstCluster = 0): CalibrationBand[] {
-  const n = PRESET_BYTE_PATTERNS.length;
-  return PRESET_BYTE_PATTERNS.map((pattern, b) => {
+export function calibrationBands(
+  clusters: number,
+  firstCluster = 0,
+  patterns: readonly BytePattern[] = PRESET_BYTE_PATTERNS,
+  optical: MediaId = "bd",
+): CalibrationBand[] {
+  const geometry = geometryFor(optical);
+  const n = patterns.length;
+  return patterns.map((pattern, b) => {
     const start = firstCluster + Math.floor((b * clusters) / n);
     const end = firstCluster + Math.floor(((b + 1) * clusters) / n);
     const firstLba = start * SECTORS_PER_CLUSTER;
@@ -180,25 +191,26 @@ export function calibrationBands(clusters: number, firstCluster = 0): Calibratio
       firstCluster: start,
       clusterCount: end - start,
       firstLba,
-      psnStart: FIRST_LAYER0_PSN + firstLba,
-      psnEnd: FIRST_LAYER0_PSN + end * SECTORS_PER_CLUSTER - 1,
-      rStartMm: BD_GEOMETRY.radiusAfterClusters(start),
-      rEndMm: BD_GEOMETRY.radiusAfterClusters(end),
+      psnStart: geometry.firstPsn + firstLba,
+      psnEnd: geometry.firstPsn + end * SECTORS_PER_CLUSTER - 1,
+      rStartMm: geometry.radiusAfterClusters(start),
+      rEndMm: geometry.radiusAfterClusters(end),
     };
   });
 }
 
-export function discRegion(kind: DiscRegion["kind"], firstCluster: number, clusterCount: number): DiscRegion {
+export function discRegion(kind: DiscRegion["kind"], firstCluster: number, clusterCount: number, optical: MediaId = "bd"): DiscRegion {
+  const geometry = geometryFor(optical);
   const firstLba = firstCluster * SECTORS_PER_CLUSTER;
   return {
     kind,
     firstCluster,
     clusterCount,
     firstLba,
-    psnStart: FIRST_LAYER0_PSN + firstLba,
-    psnEnd: FIRST_LAYER0_PSN + (firstCluster + clusterCount) * SECTORS_PER_CLUSTER - 1,
-    rStartMm: BD_GEOMETRY.radiusAfterClusters(firstCluster),
-    rEndMm: BD_GEOMETRY.radiusAfterClusters(firstCluster + clusterCount),
+    psnStart: geometry.firstPsn + firstLba,
+    psnEnd: geometry.firstPsn + (firstCluster + clusterCount) * SECTORS_PER_CLUSTER - 1,
+    rStartMm: geometry.radiusAfterClusters(firstCluster),
+    rEndMm: geometry.radiusAfterClusters(firstCluster + clusterCount),
   };
 }
 
@@ -235,9 +247,15 @@ interface FullPlan {
 }
 
 function planFull(options: IsoPlanOptions): FullPlan {
+  const optical = options.optical ?? "bd";
+  const profile = getMedia(optical);
+  const geometry = geometryFor(optical);
+  const maxClusters = fullDiscClusters(optical);
   const clusters = Math.floor(options.clusters);
-  if (!(clusters >= 2) || clusters > CLUSTERS_PER_LAYER) {
-    throw new RangeError(`clusters must be within 2..${CLUSTERS_PER_LAYER}`);
+  if (!(clusters >= 2) || clusters > maxClusters) {
+    throw new RangeError(
+      optical === "bd" ? `clusters must be within 2..${CLUSTERS_PER_LAYER}` : `clusters must be within 2..${maxClusters} for ${profile.label}`,
+    );
   }
   const mediaPosition = options.mediaPosition ?? "inner";
   if (mediaPosition !== "inner" && mediaPosition !== "outer") throw new Error(`mediaPosition must be "inner" or "outer"`);
@@ -245,12 +263,13 @@ function planFull(options: IsoPlanOptions): FullPlan {
   const rawId = options.volumeId ?? (options.mode === "calibration" ? "HOLODISC_CAL" : "HOLODISC");
   const base = {
     mode: options.mode,
+    optical,
     clusters,
     totalSectors,
     totalBytes: totalSectors * BYTES_PER_SECTOR,
-    psnStart: FIRST_LAYER0_PSN,
-    psnEnd: FIRST_LAYER0_PSN + totalSectors - 1,
-    coveredRadiusMm: [INNER_RADIUS_MM, BD_GEOMETRY.radiusAfterClusters(clusters)] as [number, number],
+    psnStart: geometry.firstPsn,
+    psnEnd: geometry.firstPsn + totalSectors - 1,
+    coveredRadiusMm: [profile.innerRadiusMm, geometry.radiusAfterClusters(clusters)] as [number, number],
     volumeId: sanitizeVolumeId(rawId),
     jolietVolumeId: jolietVolumeName(rawId),
     mediaPosition,
@@ -268,10 +287,10 @@ function planFull(options: IsoPlanOptions): FullPlan {
       plan: {
         ...base,
         files,
-        bands: options.mode === "calibration" ? calibrationBands(clusters) : [],
+        bands: options.mode === "calibration" ? calibrationBands(clusters, 0, optical === "bd" ? PRESET_BYTE_PATTERNS : mediaPresetPatterns(optical), optical) : [],
         metadataClusters: 1,
-        metadataRegion: discRegion("metadata", 0, 1),
-        hologramRegion: discRegion("hologram", 1, clusters - 1),
+        metadataRegion: discRegion("metadata", 0, 1, optical),
+        hologramRegion: discRegion("hologram", 1, clusters - 1, optical),
         mediaFiles: [],
         mediaBytes: 0,
       },
@@ -282,9 +301,10 @@ function planFull(options: IsoPlanOptions): FullPlan {
   const layout = layoutMedia(media, options.createdAt ?? new Date(0));
   const { metadataClusters, mediaClusters } = layout;
   const hologramClusters = clusters - metadataClusters - mediaClusters;
-  if (metadataClusters + mediaClusters + 1 > CLUSTERS_PER_LAYER) {
+  const capacityName = optical === "bd" ? "single-layer BD-R" : profile.label;
+  if (metadataClusters + mediaClusters + 1 > maxClusters) {
     throw new RangeError(
-      `media does not fit on a single-layer BD-R: ${metadataClusters} metadata + ${mediaClusters} media clusters leave no room for a hologram band (max ${CLUSTERS_PER_LAYER} clusters)`,
+      `media does not fit on a ${capacityName}: ${metadataClusters} metadata + ${mediaClusters} media clusters leave no room for a hologram band (max ${maxClusters} clusters)`,
     );
   }
   if (hologramClusters < 1) {
@@ -311,11 +331,11 @@ function planFull(options: IsoPlanOptions): FullPlan {
     plan: {
       ...base,
       files: [],
-      bands: options.mode === "calibration" ? calibrationBands(hologramClusters, hologramFirst) : [],
+      bands: options.mode === "calibration" ? calibrationBands(hologramClusters, hologramFirst, optical === "bd" ? PRESET_BYTE_PATTERNS : mediaPresetPatterns(optical), optical) : [],
       metadataClusters,
-      metadataRegion: discRegion("metadata", 0, metadataClusters),
-      mediaRegion: discRegion("media", mediaFirst, mediaClusters),
-      hologramRegion: discRegion("hologram", hologramFirst, hologramClusters),
+      metadataRegion: discRegion("metadata", 0, metadataClusters, optical),
+      mediaRegion: discRegion("media", mediaFirst, mediaClusters, optical),
+      hologramRegion: discRegion("hologram", hologramFirst, hologramClusters, optical),
       mediaFiles,
       mediaBytes: mediaFiles.reduce((s, f) => s + f.sizeBytes, 0),
     },
@@ -332,14 +352,16 @@ export function planIso(options: IsoPlanOptions): IsoPlan {
  * hologram band (≥ 2048 clusters and at least as large as the data bands),
  * capped at a full single-layer disc.
  */
-export function autoFitClusters(media: readonly MediaFileInput[] = []): number {
-  if (media.length === 0) return ISO_SIZE_PRESETS[0].clusters;
+export function autoFitClusters(media: readonly MediaFileInput[] = [], optical: MediaId = "bd"): number {
+  const maxClusters = fullDiscClusters(optical);
+  if (media.length === 0) return Math.min(maxClusters, ISO_SIZE_PRESETS[0].clusters);
   const { metadataClusters, mediaClusters } = layoutMedia(media, new Date(0));
   const data = metadataClusters + mediaClusters;
-  if (data + 1 > CLUSTERS_PER_LAYER) {
-    throw new RangeError(`media needs ${data} clusters — more than a single-layer BD-R (${CLUSTERS_PER_LAYER}) can hold with a hologram band`);
+  if (data + 1 > maxClusters) {
+    const name = optical === "bd" ? `a single-layer BD-R (${CLUSTERS_PER_LAYER})` : `${getMedia(optical).label} (${maxClusters} clusters)`;
+    throw new RangeError(`media needs ${data} clusters — more than ${name} can hold with a hologram band`);
   }
-  return Math.min(CLUSTERS_PER_LAYER, data + Math.max(AUTO_FIT_MIN_HOLOGRAM_CLUSTERS, data));
+  return Math.min(maxClusters, data + Math.max(AUTO_FIT_MIN_HOLOGRAM_CLUSTERS, data));
 }
 
 /* ------------------------------------------------- ISO-9660 records ---- */
@@ -363,8 +385,9 @@ export function buildPrimaryVolumeDescriptor(plan: IsoPlan, date: Date): Uint8Ar
   s.set(dirRecord(Uint8Array.of(0), ROOT_DIR_LBA, BYTES_PER_SECTOR, 2, date), 156);
   writeText(s, 190, 128, "HOLODISC");
   writeText(s, 318, 128, "HOLODISC");
-  writeText(s, 446, 128, "HOLODISC BD-R HOLOGRAM FORGE");
-  writeText(s, 574, 128, "HOLODISC 0.1 ISO/IEC 30190 SCRAMBLER-INVERTED");
+  const optical = plan.optical ?? "bd";
+  writeText(s, 446, 128, optical === "bd" ? "HOLODISC BD-R HOLOGRAM FORGE" : `HOLODISC ${getMedia(optical).label} HOLOGRAM`);
+  writeText(s, 574, 128, optical === "bd" ? "HOLODISC 0.1 ISO/IEC 30190 SCRAMBLER-INVERTED" : `HOLODISC ${getMedia(optical).standard}`.slice(0, 128));
   writeText(s, 702, 37, "");
   writeText(s, 739, 37, "");
   writeText(s, 776, 37, "");
@@ -455,13 +478,27 @@ const CHUNK_BYTES = 64;
  * media sectors are returned as read requests so the sync and async
  * front-ends can satisfy them their own way.
  */
+function commitPattern(optical: MediaId, target: Uint8Array, lba: number, out: Uint8Array, offset: number): void {
+  if (optical === "dvd") invertDvdScramblerInto(target, lba, out, offset);
+  else if (optical === "cd") out.set(target.subarray(0, BYTES_PER_SECTOR), offset);
+  else invertSectorScramblerInto(target, FIRST_LAYER0_PSN + lba, out, offset);
+}
+
 function* clusterJobs(options: IsoBuildOptions): Generator<ClusterJob, void, unknown> {
   const date = options.createdAt ?? new Date();
   const { plan, layout } = planFull({ ...options, createdAt: date });
+  const optical = plan.optical ?? "bd";
+  const geometry = geometryFor(optical);
   if (options.mode === "hologram" && !options.field) throw new Error("hologram mode requires a multi-view field");
   const media = options.media ?? [];
   const metadata: Map<number, Uint8Array> = layout
-    ? serializeFilesystem(layout.fs, { totalSectors: plan.totalSectors, volumeId: plan.volumeId, jolietVolumeId: plan.jolietVolumeId, date })
+    ? serializeFilesystem(layout.fs, {
+        totalSectors: plan.totalSectors,
+        volumeId: plan.volumeId,
+        jolietVolumeId: plan.jolietVolumeId,
+        date,
+        applicationId: optical === "bd" ? undefined : `HOLODISC ${getMedia(optical).label} HOLOGRAM`,
+      })
     : new Map<number, Uint8Array>([
         [PVD_LBA, buildPrimaryVolumeDescriptor(plan, date)],
         [TERMINATOR_LBA, buildTerminator()],
@@ -495,7 +532,7 @@ function* clusterJobs(options: IsoBuildOptions): Generator<ClusterJob, void, unk
     const chunk: ClusterChunk = {
       clusterIndex: c,
       lba: clusterLba,
-      psn: FIRST_LAYER0_PSN + clusterLba,
+      psn: geometry.firstPsn + clusterLba,
       kind: c < plan.metadataClusters ? "metadata" : inMedia ? "media" : "hologram",
       bytes: out,
     };
@@ -545,13 +582,13 @@ function* clusterJobs(options: IsoBuildOptions): Generator<ClusterJob, void, unk
         // Metadata-cluster tail around the filesystem: TIR dark field.
         fillPattern(target, 0, BYTES_PER_SECTOR, filler);
       } else if (field) {
-        const loc = BD_GEOMETRY.locateSector(lba);
+        const loc = geometry.locateSector(lba);
         const rDesign = compressed
           ? field.rMinMm + ((loc.radiusMm - rCov0) / Math.max(rCov1 - rCov0, 1e-9)) * (field.rMaxMm - field.rMinMm)
           : loc.radiusMm;
         const rSample = layout ? Math.max(field.rMinMm, Math.min(rDesign, field.rMaxMm - 1e-9)) : Math.min(rDesign, field.rMaxMm - 1e-9);
         for (let k = 0; k < BYTES_PER_SECTOR; k += CHUNK_BYTES) {
-          const arcMm = (k / BYTES_PER_SECTOR) * BD_GEOMETRY.sectorLengthMm;
+          const arcMm = (k / BYTES_PER_SECTOR) * geometry.sectorLengthMm;
           const theta = loc.thetaRad + arcMm / loc.radiusMm;
           const brightness = sampleField(field, rSample, theta);
           error += brightness;
@@ -563,7 +600,7 @@ function* clusterJobs(options: IsoBuildOptions): Generator<ClusterJob, void, unk
           }
         }
       }
-      invertSectorScramblerInto(target, FIRST_LAYER0_PSN + lba, out, off);
+      commitPattern(optical, target, lba, out, off);
     }
     yield { chunk, reads: [] };
   }
@@ -680,9 +717,46 @@ export function shellQuote(value: string): string {
   return /^[A-Za-z0-9_./:=@-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-export function buildBurnCommands(isoFilename: string, drivePath: string): BurnCommands {
+/** Quote for cmd.exe / PowerShell argument lists. */
+export function windowsQuote(value: string): string {
+  if (/^[A-Za-z0-9_.:\\/-]+$/.test(value)) return value;
+  return `"${value.replace(/"/g, '\\"')}"`;
+}
+
+export interface BurnCommandOptions {
+  platform?: NodeJS.Platform;
+  optical?: MediaId;
+}
+
+export function buildBurnCommands(isoFilename: string, drivePath: string, options: BurnCommandOptions = {}): BurnCommands {
+  const optical = options.optical ?? "bd";
+  const profile = getMedia(optical);
+  if (options.platform === "win32") {
+    const iso = windowsQuote(isoFilename);
+    const drive = windowsQuote(drivePath);
+    const burn = `HoloDiscBurn.exe write --drive ${drive} --iso ${iso} --media ${optical}`;
+    const warnings = [
+      `IMAPI2 writes this image as ${profile.discLabel}. Rewritable, RAM and dual-layer discs are refused.`,
+      "BD-R defect management can still relocate clusters on some drives. For a hologram, prefer a writer that records without spare-area remapping, and do not turn on verify-after-write.",
+      "The Windows studio calls the same HoloDiscBurn helper. Real burning needs a USB or internal optical drive and a blank disc; CI cannot test that.",
+    ];
+    if (profile.warning) warnings.unshift(profile.warning);
+    return {
+      xorriso: burn,
+      cdrskin: burn,
+      findDrive: "HoloDiscBurn.exe list",
+      checklist: [
+        `Blank ${profile.discLabel}`,
+        "A Windows optical drive visible to IMAPI2 (USB or internal)",
+        "HoloDisc for Windows, which burns the image with HoloDiscBurn.exe (IMAPI2)",
+        optical === "bd" ? "25 GB single-layer BD-R HTL, unformatted, defect management off if the drive allows it" : `Expect a lower-quality hologram than BD-R (${profile.label})`,
+      ],
+      warnings,
+    };
+  }
   const iso = shellQuote(isoFilename);
   const dev = shellQuote(drivePath);
+  const extra = optical === "bd" ? [] : [profile.warning ?? `${profile.label} is lower quality than BD-R.`];
   return {
     xorriso: `xorriso -as cdrecord -v dev=${dev} -dao ${iso}`,
     cdrskin: `cdrskin -v dev=${dev} stream_recording=on -dao ${iso}`,
@@ -699,6 +773,7 @@ export function buildBurnCommands(isoFilename: string, drivePath: string): BurnC
       "Do not use LTH (low-to-high organic dye) media: the inverted mark polarity breaks the grating model",
       "Do not use BD-RE or any formatted spare-area media: cluster remapping tears the hologram",
       "Never enable verify-after-write or POW; stream_recording=on keeps defect management off",
+      ...extra,
     ],
   };
 }
