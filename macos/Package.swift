@@ -78,9 +78,13 @@ let package = Package(
         .executableTarget(
             name: "HoloDiscLiveActivity",
             dependencies: ["HoloDiscCore"],
+            swiftSettings: [
+                .unsafeFlags(["-application-extension"]),
+            ],
             linkerSettings: [
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("WidgetKit"),
+                .unsafeFlags(["-Xlinker", "-application_extension"]),
             ]
         ),
         .executableTarget(

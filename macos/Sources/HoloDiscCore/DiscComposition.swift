@@ -594,8 +594,10 @@ public struct DiscLayer: Sendable, Hashable, Identifiable {
                 let minSide = max(1e-4, min(size.x, size.y))
                 let baseCoverScale = Float(2.0 * BD.outerRadiusMm) / minSide
                 let xyScale = baseCoverScale * Float(coverZoom)
-                // Keep physical sculptural Z relief proportional to the standard disc depth budget (~11.6 mm * local Z * depthScale).
-                let zScale = baseCoverScale * 0.20 * Float(depthScale)
+                // Scale physical sculptural Z relief proportionally with coverZoom (capped at 1.5× on zoom-in)
+                // so zoomed-out Full Disc 3D subjects stay in the white-light stereo sharp-focus budget
+                // instead of inflating to 40+ mm depth.
+                let zScale = baseCoverScale * min(1.5, Float(coverZoom)) * 0.20 * Float(depthScale)
                 let transform = simd_float4x4.translation(SIMD3(Float(coverOffsetXMm), Float(coverOffsetYMm), 0))
                     * simd_float4x4.rotationZ(Float(rotationDeg * .pi / 180))
                     * simd_float4x4.scale(SIMD3(xyScale, xyScale, zScale))

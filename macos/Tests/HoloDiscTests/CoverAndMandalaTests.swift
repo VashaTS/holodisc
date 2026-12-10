@@ -118,6 +118,22 @@ struct CoverAndMandalaTests {
         // Inner boundary reaches right up to 24 mm and no triangle covers the center (0, 0).
         let radii = placed.positions.map { hypot($0.x, $0.y) }
         #expect((radii.min() ?? 99) < 24.5, "inner rim clipped cleanly around 24 mm")
+
+        // Zooming out a Full Disc 3D model must scale Z proportionally so depth stays within
+        // the sharp white-light stereo budget instead of inflating to 40+ mm.
+        let fullZoomSpan = hi.z - lo.z
+        let zoomedOutLayer = DiscLayer(
+            name: "Zoomed Out Cover",
+            content: .model3D(wide),
+            depthScale: 1.0,
+            fillMode: .cover,
+            coverZoom: 0.45
+        )
+        let zoomedOutBounds = zoomedOutLayer.placedMesh().bounds
+        let zoomedOutSpan = zoomedOutBounds.max.z - zoomedOutBounds.min.z
+        #expect(zoomedOutSpan > 0.2)
+        #expect(abs(zoomedOutSpan - fullZoomSpan * 0.45) < 0.25,
+                "coverZoom 0.45 should scale Z span proportionally (\(zoomedOutSpan) vs \(fullZoomSpan * 0.45))")
         #expect((radii.max() ?? 0) > 57.5, "outer rim clipped cleanly around 58 mm")
 
         var coversOrigin = false

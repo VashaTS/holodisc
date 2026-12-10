@@ -327,24 +327,12 @@ struct ConnectionsSettingsView: View {
                 } label: {
                     Label("Buy Me a Coffee", systemImage: "cup.and.saucer.fill")
                         .font(.system(size: 13, weight: .semibold))
-                        .padding(.horizontal, 14)
+                        .padding(.horizontal, 8)
                         .frame(height: 36)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Theme.accent)
-                .controlSize(.large)
-
-                Button {
-                    if let url = URL(string: "https://cosmoscharf.com") {
-                        NSWorkspace.shared.open(url)
-                    }
-                } label: {
-                    Label("Portfolio", systemImage: "safari")
-                        .font(.system(size: 13, weight: .medium))
-                        .padding(.horizontal, 14)
-                        .frame(height: 36)
-                }
-                .buttonStyle(.bordered)
                 .controlSize(.large)
 
                 Button {
@@ -353,8 +341,9 @@ struct ConnectionsSettingsView: View {
                 } label: {
                     Label("Send Feedback", systemImage: "bubble.left.and.text.bubble.right")
                         .font(.system(size: 13, weight: .medium))
-                        .padding(.horizontal, 14)
+                        .padding(.horizontal, 8)
                         .frame(height: 36)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.large)
@@ -372,6 +361,9 @@ struct ConnectionsSettingsView: View {
             }
             LabeledContent("Source Code") {
                 Link("github.com/blosmo/holodisc", destination: HoloDiscLinks.sourceRepo)
+            }
+            LabeledContent("Portfolio") {
+                Link("cosmoscharf.com", destination: URL(string: "https://cosmoscharf.com")!)
             }
             LabeledContent("X") {
                 Link("@cosmoscharf", destination: URL(string: "https://x.com/cosmoscharf")!)

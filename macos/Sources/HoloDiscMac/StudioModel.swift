@@ -113,14 +113,18 @@ final class StudioModel {
         }
     }
 
-    /// Starts on the full 34 mm data zone so a real burn is visible to the eye
-    /// (initial value: no didSet, so no spurious undo step).
-    var project: DiscProject = {
+    private static func makeFreshProject() -> DiscProject {
         var p = DiscProject.starter()
         p.discSpan = .full
+        p.renderStyle = .stereoParallax3D
+        p.stereoViewPreset = .continuousFullBand8
         p.spiralShearTrimDeg = SpiralCalibrationStore.shearTrimDeg(for: p.mediaPreset)
         return p
-    }() {
+    }
+
+    /// Starts on the full 34 mm data zone in True 3D Stereo so a real burn has genuine binocular
+    /// depth out of the box (initial value: no didSet, so no spurious undo step).
+    var project: DiscProject = StudioModel.makeFreshProject() {
         didSet {
             if !suppressNextEqualityCheck {
                 guard project != oldValue else { return }
@@ -642,9 +646,7 @@ final class StudioModel {
         let store = session.store
         if session.isOpen(entry.url) || (entry.isAutosave && currentDocumentURL == nil && sessionOwnsAutosave) {
             autosaveTask?.cancel()
-            var fresh = DiscProject.starter()
-            fresh.discSpan = .full
-            fresh.spiralShearTrimDeg = SpiralCalibrationStore.shearTrimDeg(for: fresh.mediaPreset)
+            let fresh = Self.makeFreshProject()
             session.adoptNew()
             // Do not claim an on-disk Autosave.holodisc belongs to this fresh blank session until saved.
             sessionOwnsAutosave = entry.isAutosave
@@ -667,9 +669,7 @@ final class StudioModel {
     func newProject() {
         guard documentActionsAllowed(), let departure = leaveCurrentDocument() else { return }
         openRequestID &+= 1
-        var fresh = DiscProject.starter()
-        fresh.discSpan = .full
-        fresh.spiralShearTrimDeg = SpiralCalibrationStore.shearTrimDeg(for: fresh.mediaPreset)
+        let fresh = Self.makeFreshProject()
         session.adoptNew()
         show(fresh)
         mode = .design

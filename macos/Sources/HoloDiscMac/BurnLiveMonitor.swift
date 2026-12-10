@@ -1,6 +1,7 @@
 import AppKit
 import HoloDiscCore
 import Observation
+import os
 import SwiftUI
 @preconcurrency import UserNotifications
 #if canImport(ActivityKit) && compiler(>=6.4.2)
@@ -10,6 +11,7 @@ import SwiftUI
 #if canImport(ActivityKit) && compiler(>=6.4.2)
 @available(macOS 27.3, *)
 private actor BurnActivityKitSession {
+    private static let log = Logger(subsystem: "org.holodisc.studio", category: "LiveActivity")
     private var activeActivityID: String?
 
     func start(with snapshot: BurnLiveSnapshot) async -> Bool {
@@ -20,6 +22,7 @@ private actor BurnActivityKitSession {
             activeActivityID = nil
         }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            Self.log.notice("ActivityKit Live Activities disabled or unauthorized for this bundle.")
             return false
         }
         let attributes = BurnActivityAttributes(from: snapshot)
@@ -32,8 +35,10 @@ private actor BurnActivityKitSession {
                 pushType: nil
             )
             activeActivityID = created.id
+            Self.log.info("Started macOS ActivityKit Live Activity: \(created.id, privacy: .public)")
             return true
         } catch {
+            Self.log.error("Failed to start ActivityKit Live Activity: \(error.localizedDescription, privacy: .public)")
             activeActivityID = nil
             return false
         }
@@ -109,6 +114,7 @@ final class BurnLiveActivityController {
     @ObservationIgnored private var statusItem: NSStatusItem?
     @ObservationIgnored private var popover: NSPopover?
     @ObservationIgnored private var dockTileImageBase: NSImage?
+    @ObservationIgnored private var lastDockBadgeKey: String?
 
     // Type-erased ActivityKit actor box so the file compiles cleanly across macOS 14–27.3+
     @ObservationIgnored private var activityKitActor: AnyObject?
@@ -344,6 +350,7 @@ final class BurnLiveActivityController {
         guard NSApp != nil else { return }
         if statusItem == nil {
             let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            item.isVisible = true
             if let button = item.button {
                 button.imagePosition = .imageLeading
                 button.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
@@ -414,11 +421,17 @@ final class BurnLiveActivityController {
         guard let app = NSApp else { return }
         let tile = app.dockTile
         guard let snapshot else {
-            tile.badgeLabel = nil
-            tile.contentView = nil
-            tile.display()
+            if lastDockBadgeKey != nil || tile.contentView != nil || tile.badgeLabel != nil {
+                lastDockBadgeKey = nil
+                tile.badgeLabel = nil
+                tile.contentView = nil
+                tile.display()
+            }
             return
         }
+        let key = "\(snapshot.isPreparing)-\(snapshot.percent)"
+        guard key != lastDockBadgeKey else { return }
+        lastDockBadgeKey = key
         if dockTileImageBase == nil {
             dockTileImageBase = app.applicationIconImage?.copy() as? NSImage
         }

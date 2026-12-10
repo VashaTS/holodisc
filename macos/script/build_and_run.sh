@@ -65,10 +65,12 @@ with open(sys.argv[1], "wb") as f:
     plistlib.dump({
         "CFBundleExecutable": "HoloDiscLiveActivity",
         "CFBundleIdentifier": sys.argv[2],
+        "CFBundleInfoDictionaryVersion": "6.0",
         "CFBundleName": "HoloDiscLiveActivity",
         "CFBundleDisplayName": "HoloDisc Burn Activity",
         "CFBundlePackageType": "XPC!",
         "CFBundleShortVersionString": sys.argv[3],
+        "CFBundleSupportedPlatforms": ["MacOSX"],
         "CFBundleVersion": "2",
         "LSMinimumSystemVersion": "14.0",
         "NSExtension": {
@@ -170,10 +172,39 @@ PY
 
 # Host app stays unsandboxed (IOKit SCSITask authoring access needs an unsandboxed process);
 # the embedded WidgetKit Live Activity extension signs with App Sandbox enabled.
-echo "▸ codesign (ad-hoc)"
-codesign --force --sign - "$MCP_BINARY"
-codesign --force --sign - --entitlements "$WORK_DIR/live-activity.entitlements" "$EXT_BUNDLE"
-codesign --force --sign - "$APP_BUNDLE"
+# Prefer a real Apple signing identity (Developer ID → Apple Development) when available so
+# macOS 27.3 ActivityKit Live Activities and UserNotifications get a real Team ID; fall back
+# cleanly to ad-hoc signing for open-source contributors without an Apple certificate.
+SIGN_ID="${HOLODISC_SIGN_IDENTITY:-}"
+if [ -z "$SIGN_ID" ]; then
+  SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application:/{print $2; exit}' || true)"
+fi
+if [ -z "$SIGN_ID" ]; then
+  SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:/{print $2; exit}' || true)"
+fi
+if [ -z "$SIGN_ID" ]; then
+  SIGN_ID="-"
+fi
+
+if [ "$SIGN_ID" = "-" ]; then
+  echo "▸ codesign (ad-hoc)"
+  codesign --force --sign - "$MCP_BINARY"
+  codesign --force --sign - --entitlements "$WORK_DIR/live-activity.entitlements" "$EXT_BUNDLE"
+  codesign --force --sign - "$APP_BUNDLE"
+else
+  SIGN_FLAGS=(--force --sign "$SIGN_ID")
+  APP_EXTRA_FLAGS=()
+  if [[ "$SIGN_ID" == "Developer ID Application:"* ]]; then
+    SIGN_FLAGS+=(--options runtime --timestamp)
+    if [ "$HAS_MONOREPO_FEEDBACK" = "1" ] && [ -f "$ROOT_DIR/script/HoloDisc.entitlements" ]; then
+      APP_EXTRA_FLAGS+=(--entitlements "$ROOT_DIR/script/HoloDisc.entitlements")
+    fi
+  fi
+  echo "▸ codesign ($SIGN_ID)"
+  codesign "${SIGN_FLAGS[@]}" "$MCP_BINARY"
+  codesign "${SIGN_FLAGS[@]}" --entitlements "$WORK_DIR/live-activity.entitlements" "$EXT_BUNDLE"
+  codesign "${SIGN_FLAGS[@]}" "${APP_EXTRA_FLAGS[@]}" "$APP_BUNDLE"
+fi
 codesign --verify --deep --strict "$APP_BUNDLE"
 echo "✓ $APP_BUNDLE"
 

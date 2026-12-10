@@ -313,6 +313,49 @@ struct BurnSheetView: View {
                 tone: .warn
             )
         }
+
+        if !burning,
+           model.project.renderStyle != .stereoParallax3D,
+           model.project.animation.mode == .static3D,
+           model.project.layers.contains(where: { $0.isVisible && $0.kind == .model3D }) {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: "cube.transparent")
+                    .foregroundStyle(Theme.warn)
+                Text("Render style is \(model.project.renderStyle.label) — burns flat rainbow shading with no binocular 3D stereo parallax.")
+                    .font(Theme.caption)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 6)
+                Button("Use 3D Stereo") {
+                    model.setRenderStyle(.stereoParallax3D)
+                }
+                .controlSize(.small)
+            }
+            .padding(10)
+            .background(Theme.warn.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Theme.warn.opacity(0.35), lineWidth: 0.75))
+        }
+
+        if !burning, !drive.isVirtual, model.burnSpeed == .max {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: "gauge.with.dots.needle.100percent")
+                    .foregroundStyle(Theme.warn)
+                Text("Max (12×) write speed increases laser mark bloom and softens fine 3D diffraction gratings. 2× or 4× gives the sharpest holograms.")
+                    .font(Theme.caption)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 6)
+                Button("Use 4×") {
+                    model.burnSpeed = .x4
+                }
+                .controlSize(.small)
+            }
+            .padding(10)
+            .background(Theme.warn.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Theme.warn.opacity(0.35), lineWidth: 0.75))
+        }
     }
 
     private static func humanReadableProbeIssue(_ raw: String?, driveName: String) -> String {

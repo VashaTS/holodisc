@@ -6,7 +6,9 @@
 #   - SHA256SUMS.txt
 #
 # Usage:
-#   ./script/release.sh
+#   ./script/release.sh                          (auto-detects Developer ID + holodisc-notary profile if installed)
+#   HOLODISC_SKIP_SIGN=1 ./script/release.sh     (unsigned/ad-hoc local package)
+#   HOLODISC_SKIP_NOTARIZE=1 ./script/release.sh (Developer ID sign only, skip Apple Notary submission)
 #   DEVELOPER_ID_APP="Developer ID Application: Name (TEAMID)" \
 #     DEVELOPER_ID_INSTALLER="Developer ID Installer: Name (TEAMID)" \
 #     NOTARY_PROFILE="holodisc-notary" \
@@ -34,8 +36,20 @@ DMG_PATH="$DIST_DIR/$DMG_NAME"
 DMG_ALIAS_PATH="$DIST_DIR/$DMG_ALIAS_NAME"
 ZIP_PATH="$DIST_DIR/$ZIP_NAME"
 
+if [ -z "${DEVELOPER_ID_APP:-}" ] && [ "${HOLODISC_SKIP_SIGN:-0}" != "1" ]; then
+  DEVELOPER_ID_APP="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application:/{print $2; exit}' || true)"
+fi
+if [ -z "${DEVELOPER_ID_INSTALLER:-}" ] && [ "${HOLODISC_SKIP_SIGN:-0}" != "1" ]; then
+  DEVELOPER_ID_INSTALLER="$(security find-identity -v -p basic 2>/dev/null | awk -F'"' '/Developer ID Installer:/{print $2; exit}' || true)"
+fi
+if [ -z "${NOTARY_PROFILE:-}" ] && [ -n "${DEVELOPER_ID_APP:-}" ] && [ "${HOLODISC_SKIP_NOTARIZE:-0}" != "1" ]; then
+  if security find-generic-password -a "com.apple.gke.notary.tool.saved-creds.holodisc-notary" >/dev/null 2>&1; then
+    NOTARY_PROFILE="holodisc-notary"
+  fi
+fi
+
 if [ -n "${DEVELOPER_ID_APP:-}" ]; then
-  echo "▸ Signing HoloDisc.app with Developer ID (Hardened Runtime + timestamp)"
+  echo "▸ Signing HoloDisc.app with Developer ID ($DEVELOPER_ID_APP, Hardened Runtime + timestamp)"
   EXT_BUNDLE="$APP_BUNDLE/Contents/PlugIns/HoloDiscLiveActivity.appex"
   if [ -d "$EXT_BUNDLE" ]; then
     cat > "$WORK_DIR/live-activity.entitlements" <<'PLIST'
@@ -203,13 +217,17 @@ if [ -n "${DEVELOPER_ID_APP:-}" ]; then
 fi
 
 if [ -n "${DEVELOPER_ID_APP:-}" ] && [ -n "${NOTARY_PROFILE:-}" ]; then
-  echo "▸ Submitting DMG and PKG to Apple Notary Service (profile: $NOTARY_PROFILE)"
+  echo "▸ Submitting DMG to Apple Notary Service (profile: $NOTARY_PROFILE)"
   xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
   xcrun stapler staple "$DMG_PATH"
+  xcrun stapler validate "$DMG_PATH"
+  spctl --assess --type execute -vv "$APP_BUNDLE"
 
   if [ -n "${DEVELOPER_ID_INSTALLER:-}" ]; then
+    echo "▸ Submitting PKG to Apple Notary Service (profile: $NOTARY_PROFILE)"
     xcrun notarytool submit "$PKG_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
     xcrun stapler staple "$PKG_PATH"
+    xcrun stapler validate "$PKG_PATH"
   fi
 fi
 
