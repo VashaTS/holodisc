@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# Build, bundle, ad-hoc sign and optionally install / verify HoloDisc.app.
+#   ./script/build_and_run.sh [--build-only|--install|--verify] [--debug]
+set -euo pipefail
+
+MODE="run"
+CONFIG="release"
+for arg in "$@"; do
+  case "$arg" in
+    --build-only|--install|--verify) MODE="${arg#--}" ;;
+    --debug) CONFIG="debug" ;;
+    --release) CONFIG="release" ;;
+    *) echo "Usage: $0 [--build-only|--install|--verify] [--debug|--release]" >&2; exit 2 ;;
+  esac
+done
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DIST_DIR="$ROOT_DIR/dist"
+APP_BUNDLE="$DIST_DIR/HoloDisc.app"
+APP_BINARY="$APP_BUNDLE/Contents/MacOS/HoloDisc"
+BUNDLE_ID="org.holodisc.studio"
+WORK_DIR="$(mktemp -d /tmp/holodisc-mac-build.XXXXXX)"
+cleanup() { rm -rf "$WORK_DIR"; }
+trap cleanup EXIT
+
+quit_running() {
+  if pgrep -x HoloDisc >/dev/null 2>&1; then
+    osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 || true
+    for _ in $(seq 1 20); do pgrep -x HoloDisc >/dev/null 2>&1 || break; sleep 0.25; done
+    pkill -x HoloDisc >/dev/null 2>&1 || true
+  fi
+}
+
+echo "▸ swift build -c $CONFIG"
+swift build --package-path "$ROOT_DIR" -c "$CONFIG" --product HoloDiscMac
+BIN_DIR="$(swift build --package-path "$ROOT_DIR" -c "$CONFIG" --show-bin-path)"
+
+quit_running
+rm -rf "$APP_BUNDLE"
+mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
+cp "$BIN_DIR/HoloDiscMac" "$APP_BINARY"
+chmod +x "$APP_BINARY"
+
+echo "▸ icon"
+APP_ICONS_SRC="$ROOT_DIR/Sources/HoloDiscMac/Resources/AppIcons"
+DEFAULT_ICON_PNG="$APP_ICONS_SRC/cat-scan.png"
+if [ -f "$DEFAULT_ICON_PNG" ]; then
+  cp "$DEFAULT_ICON_PNG" "$WORK_DIR/icon_1024.png"
+  mkdir -p "$APP_BUNDLE/Contents/Resources/AppIcons"
+  cp "$APP_ICONS_SRC"/*.png "$APP_BUNDLE/Contents/Resources/AppIcons/"
+else
+  swift "$ROOT_DIR/script/make_icon.swift" "$WORK_DIR/icon_1024.png"
+fi
+ICONSET="$WORK_DIR/HoloDisc.iconset"
+mkdir -p "$ICONSET"
+for s in 16 32 128 256 512; do
+  sips -z "$s" "$s" "$WORK_DIR/icon_1024.png" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
+  sips -z $((s * 2)) $((s * 2)) "$WORK_DIR/icon_1024.png" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICONSET" -o "$APP_BUNDLE/Contents/Resources/HoloDisc.icns"
+
+/usr/bin/python3 - "$APP_BUNDLE/Contents/Info.plist" "$BUNDLE_ID" <<'PY'
+import plistlib, sys
+def doc(name, exts, role="Viewer"):
+    return {"CFBundleTypeName": name, "CFBundleTypeExtensions": exts, "CFBundleTypeRole": role,
+            "LSHandlerRank": "Alternate"}
+with open(sys.argv[1], "wb") as f:
+    plistlib.dump({
+        "CFBundleExecutable": "HoloDisc",
+        "CFBundleIdentifier": sys.argv[2],
+        "CFBundleName": "HoloDisc",
+        "CFBundleDisplayName": "HoloDisc",
+        "CFBundleIconFile": "HoloDisc.icns",
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": "2.0.0",
+        "CFBundleVersion": "2",
+        "LSMinimumSystemVersion": "14.0",
+        "LSApplicationCategoryType": "public.app-category.graphics-design",
+        "NSPrincipalClass": "NSApplication",
+        "NSHighResolutionCapable": True,
+        "NSSupportsAutomaticGraphicsSwitching": True,
+        "CFBundleDocumentTypes": [
+            # HoloDisc owns its project packages; models and artwork are only imported.
+            {"CFBundleTypeName": "HoloDisc Project", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Owner",
+             "LSTypeIsPackage": True, "CFBundleTypeExtensions": ["holodisc"],
+             "LSItemContentTypes": ["org.holodisc.project"]},
+            doc("3D Model", ["usdz", "usd", "usda", "usdc", "obj", "stl", "ply", "splat", "dae", "abc"]),
+            doc("Artwork", ["png", "jpg", "jpeg", "heic", "tiff", "webp", "pdf", "svg"]),
+        ],
+        "UTExportedTypeDeclarations": [
+            {"UTTypeIdentifier": "org.holodisc.project", "UTTypeDescription": "HoloDisc Project",
+             "UTTypeConformsTo": ["com.apple.package", "public.composite-content"],
+             "UTTypeTagSpecification": {"public.filename-extension": ["holodisc"]}},
+        ],
+    }, f)
+PY
+
+# No App Sandbox entitlements: IOKit SCSITask authoring access needs an unsandboxed process.
+echo "▸ codesign (ad-hoc)"
+codesign --force --deep --sign - "$APP_BUNDLE"
+codesign --verify --deep --strict "$APP_BUNDLE"
+echo "✓ $APP_BUNDLE"
+
+case "$MODE" in
+  build-only) ;;
+  install)
+    quit_running
+    rm -rf /Applications/HoloDisc.app
+    cp -R "$APP_BUNDLE" /Applications/HoloDisc.app
+    echo "✓ installed /Applications/HoloDisc.app"
+    ;;
+  verify)
+    PLIST="$APP_BUNDLE/Contents/Info.plist"
+    UTI="$(/usr/bin/plutil -extract UTExportedTypeDeclarations.0.UTTypeIdentifier raw "$PLIST")"
+    DOC_EXT="$(/usr/bin/plutil -extract CFBundleDocumentTypes.0.CFBundleTypeExtensions.0 raw "$PLIST")"
+    DOC_UTI="$(/usr/bin/plutil -extract CFBundleDocumentTypes.0.LSItemContentTypes.0 raw "$PLIST")"
+    if [ "$UTI" != "org.holodisc.project" ] || [ "$DOC_EXT" != "holodisc" ] || [ "$DOC_UTI" != "$UTI" ]; then
+      echo "✗ Info.plist does not declare the .holodisc project document type" >&2; exit 1
+    fi
+    echo "✓ .holodisc project document type ($UTI)"
+    quit_running
+    # A throw-away data folder: verifying a build must never open, autosave
+    # into or archive the user's real projects.
+    /usr/bin/open -n --env "HOLODISC_SUPPORT_DIR=$WORK_DIR/support" "$APP_BUNDLE"
+    PID=""
+    for _ in $(seq 1 40); do PID="$(pgrep -x HoloDisc | head -1 || true)"; [ -n "$PID" ] && break; sleep 0.25; done
+    [ -n "$PID" ] || { echo "✗ HoloDisc did not start" >&2; exit 1; }
+    cat > "$WORK_DIR/windows.swift" <<'SWIFT'
+import CoreGraphics
+import Foundation
+let pid = Int32(CommandLine.arguments[1])!
+for _ in 0..<40 {
+    let list = (CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]]) ?? []
+    let mine = list.filter { ($0[kCGWindowOwnerPID as String] as? Int32) == pid && ($0[kCGWindowLayer as String] as? Int) == 0 }
+    if let w = mine.first, let b = w[kCGWindowBounds as String] as? [String: Any],
+       let width = b["Width"] as? Double, width > 400 {
+        print("window \(Int(width))x\(Int(b["Height"] as? Double ?? 0))")
+        exit(0)
+    }
+    Thread.sleep(forTimeInterval: 0.25)
+}
+print("no window"); exit(1)
+SWIFT
+    WINDOW="$(swift "$WORK_DIR/windows.swift" "$PID")" || { echo "✗ no HoloDisc window" >&2; quit_running; exit 1; }
+    echo "✓ HoloDisc running (pid $PID, $WINDOW)"
+    sleep 1
+    kill -0 "$PID" 2>/dev/null || { echo "✗ HoloDisc exited early" >&2; exit 1; }
+    quit_running
+    if pgrep -x HoloDisc >/dev/null 2>&1; then echo "✗ HoloDisc still running" >&2; exit 1; fi
+    echo "✓ HoloDisc quit cleanly"
+    ;;
+  run)
+    /usr/bin/open -n "$APP_BUNDLE"
+    ;;
+esac

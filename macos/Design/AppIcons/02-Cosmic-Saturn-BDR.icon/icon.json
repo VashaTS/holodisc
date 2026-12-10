@@ -1,0 +1,53 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "display-p3:0.025,0.028,0.038,1.0",
+      "display-p3:0.008,0.009,0.014,1.0"
+    ]
+  },
+  "groups": [
+    {
+      "glass": true,
+      "layers": [
+        {
+          "image-name": "sheen.svg",
+          "name": "Glass Specular Rim",
+          "position": {
+            "scale": 1.0,
+            "translation-in-points": [
+              0,
+              0
+            ]
+          }
+        }
+      ],
+      "lighting": "individual",
+      "name": "Optical Rim",
+      "specular": true
+    },
+    {
+      "glass": false,
+      "layers": [
+        {
+          "image-name": "disc.png",
+          "name": "Holographic BD-R Disc",
+          "position": {
+            "scale": 1.0,
+            "translation-in-points": [
+              0,
+              0
+            ]
+          }
+        }
+      ],
+      "name": "Disc Surface",
+      "specular": false
+    }
+  ],
+  "supported-platforms": {
+    "circles": [
+      "watchOS"
+    ],
+    "squares": "shared"
+  }
+}

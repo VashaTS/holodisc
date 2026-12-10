@@ -1,0 +1,2079 @@
+import AppKit
+import HoloDiscCore
+import Observation
+import SwiftUI
+import UniformTypeIdentifiers
+
+enum CameraAxisLock: String, CaseIterable, Identifiable {
+    case free
+    case horizontalOnly
+    case verticalOnly
+    case locked
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .free: "Free Orbit"
+        case .horizontalOnly: "Horizontal Only (Spin)"
+        case .verticalOnly: "Vertical Only (Tilt)"
+        case .locked: "Lock Camera"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .free: "lock.open"
+        case .horizontalOnly: "arrow.left.and.right"
+        case .verticalOnly: "arrow.up.and.down"
+        case .locked: "lock.fill"
+        }
+    }
+
+    var tooltip: String {
+        switch self {
+        case .free: "Camera Axis: Free Orbit"
+        case .horizontalOnly: "Camera Locked: Horizontal Only (Spin)"
+        case .verticalOnly: "Camera Locked: Vertical Only (Tilt)"
+        case .locked: "Camera Locked"
+        }
+    }
+}
+
+enum StudioMode: String, CaseIterable, Identifiable {
+    case design, animate, mixtape
+    var id: String { rawValue }
+    var label: String { rawValue.capitalized }
+    var symbol: String {
+        switch self {
+        case .design: "paintbrush.pointed"
+        case .animate: "film.stack"
+        case .mixtape: "music.note.list"
+        }
+    }
+}
+
+/// Explicit binocular eye selector for previewing `.stereoParallax3D` on the Metal bench.
+enum StereoEyePreview: String, CaseIterable, Identifiable {
+    case left, center, right
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .left: "L"
+        case .center: "0°"
+        case .right: "R"
+        }
+    }
+    var help: String {
+        switch self {
+        case .left: "Preview left-eye stereo view"
+        case .center: "Center view (orbit gently to scrub stereo parallax)"
+        case .right: "Preview right-eye stereo view"
+        }
+    }
+}
+
+/// Where the open project is in its save cycle (window title and HUD).
+enum SaveState: Equatable {
+    /// Changed since the last write, or never written.
+    case idle
+    case saving
+    case saved(Date)
+    case failed(String)
+}
+
+/// App state for the HoloDisc studio. UI-isolated; geometry, field projection
+/// and the tilt-animation solve run off the main actor on value snapshots.
+@MainActor
+@Observable
+final class StudioModel {
+    static let shared = StudioModel()
+
+    var mode: StudioMode = .design {
+        didSet {
+            if mode != oldValue {
+                inspectorTab = .inspector
+            }
+            if mode != .design {
+                stereoEyePreview = .center
+            }
+            if mode != .animate {
+                rocking = false
+                render.tiltDeg = 0
+            }
+        }
+    }
+
+    /// Starts on the full 34 mm data zone so a real burn is visible to the eye
+    /// (initial value: no didSet, so no spurious undo step).
+    var project: DiscProject = {
+        var p = DiscProject.starter()
+        p.discSpan = .full
+        p.spiralShearTrimDeg = SpiralCalibrationStore.shearTrimDeg(for: p.mediaPreset)
+        return p
+    }() {
+        didSet {
+            if !suppressNextEqualityCheck {
+                guard project != oldValue else { return }
+            }
+            // Opening a document is not an edit: no undo step, nothing to save.
+            if !adoptingDocument {
+                recordHistory(oldValue)
+                projectDidChange()
+            }
+            if !suppressNextRecompute {
+                scheduleRecompute()
+            }
+        }
+    }
+
+    @ObservationIgnored private var suppressNextEqualityCheck = false
+    @ObservationIgnored private var suppressNextRecompute = false
+
+    // MARK: Document (auto-save, Open / Save, recents)
+
+    /// The `.holodisc` package this session saves into. Nil for an unnamed
+    /// project, which auto-saves to `Projects/Autosave.holodisc`.
+    private(set) var currentDocumentURL: URL?
+    private(set) var lastSavedAt: Date?
+    private(set) var saveState: SaveState = .idle
+    /// The project has changes that are not on disk yet.
+    private(set) var hasUnsavedChanges = false
+    /// Open Recent, newest first.
+    private(set) var recentProjects: [URL] = []
+
+    /// Owns the save rules: one write at a time, the autosave slot, the
+    /// archive. The properties above mirror it for the views.
+    @ObservationIgnored private let session: ProjectSession
+    /// Remembers the last document between launches. Nil when the data
+    /// folder is redirected (tests, `--verify`), so such a run never reads
+    /// or changes what the real app reopens.
+    @ObservationIgnored private let defaults: UserDefaults?
+    @ObservationIgnored private var autosaveTask: Task<Void, Never>?
+    /// Counts the documents shown, so a late "Saving…" notice or async import
+    /// of a document that is no longer open is dropped.
+    @ObservationIgnored private var documentToken = 0
+    /// Counts Open / New requests, so an older slow Open cannot overwrite a
+    /// newer Open or New Project.
+    @ObservationIgnored private var openRequestID: UInt64 = 0
+    @ObservationIgnored private var adoptingDocument = false
+    static let lastDocumentKey = "lastDocumentPath"
+    static let autosaveDelay: Duration = .milliseconds(600)
+
+    var layerSelection = LayerSelection()
+    var selection: UUID? {
+        get { layerSelection.primaryID }
+        set { layerSelection.selectOnly(newValue) }
+    }
+    var render = DiscRenderSettings()
+    var stereoEyePreview: StereoEyePreview = .center
+    private(set) var stereoEyeAngles: (left: Double, center: Double, right: Double) = (5.3, 0.0, -5.3)
+    var spinning = false
+    var rocking = false
+    var snapEnabled = true
+    var showGuides = true
+    var viewingPreset: ViewingConfigurationPreset = .benchDefault
+    var showBowtieGuide = false
+    /// Live snap result while a layer is dragged on the disc.
+    var activeSnap: PolarSnapResult?
+    private(set) var field: HologramField = .blank()
+    private(set) var preview: TriangleMesh = .empty
+    /// Overlay geometry per animation frame (empty for static 3-D).
+    private(set) var framePreviews: [TriangleMesh] = []
+    /// Bumped when the 3-D overlay geometry changes (cheap mesh re-upload).
+    private(set) var meshVersion = 0
+    /// Bumped when the hologram field changes (texture re-upload).
+    private(set) var fieldVersion = 0
+    var sceneVersion: Int { meshVersion &+ fieldVersion }
+    /// True while `field` is the coarse interactive draft.
+    private(set) var isFieldDraft = false
+    private(set) var isComputing = false
+    /// Cached outer active radius of `field`, updated off the main thread whenever `field` changes.
+    private(set) var cachedActiveOuterRadiusMm: Double?
+    /// Project snapshot the current full-resolution `field` was computed from.
+    private var fullFieldSnapshot: DiscProject?
+
+    // MARK: Optical drives (shared by toolbar, Disc menu and Burn sheet)
+
+    var drives: [OpticalDrive] = [.virtualDryRun]
+    var selectedDrive: OpticalDrive = .virtualDryRun
+    var driveProbe: DiscProbe?
+    var driveProbeError: String?
+    var isProbingDrive = false
+    var isEjecting = false
+    var isBurning = false
+    /// The physical drive the toolbar and Disc menu show and act on: the
+    /// selected drive when it is a real one that is still attached, else the
+    /// first attached drive. Nil when only the virtual burner exists.
+    var connectedDrive: OpticalDrive? {
+        let physical = drives.filter { !$0.isVirtual }
+        if !selectedDrive.isVirtual, let selected = physical.first(where: { $0.id == selectedDrive.id }) { return selected }
+        return physical.first
+    }
+    let burner = OpticalBurner()
+    private var driveMonitor: Task<Void, Never>?
+    private var probeTask: Task<Void, Never>?
+    /// Largest cleanly separated frame count per light (computed once in the background).
+    private(set) var cleanFrames: [Illuminant: Int] = [:]
+    var status: String? {
+        didSet { scheduleStatusAutoClear() }
+    }
+    var errorMessage: String?
+    var showBurnSheet = false
+    var showMeshySheet = false
+    var showDepthSheet = false
+    var showZoetropeSheet = false
+    var showOnboardingSheet = false
+    var showInspector = true
+    var cameraAxisLock: CameraAxisLock = .free
+    var columnVisibility: NavigationSplitViewVisibility = .all
+    var exportProgress: Double?
+    var inspectorTab: InspectorPanelTab = .inspector
+    var focusAgentInputToken = 0
+    @ObservationIgnored private var statusClearTask: Task<Void, Never>?
+
+    let meshy = MeshyStudio()
+    let depth = DepthStudio()
+    let account = ChatGPTAccount()
+    let mixtape = MixtapeStudio()
+    let designAgent = DesignAgentStudio()
+    let subscriptions = AgentSubscriptionsStudio()
+    let review = MultiAgentReviewStudio()
+
+    private(set) var history = StudioHistory<DiscProject>()
+    private var applyingHistory = false
+    private var lastChange = Date.distantPast
+    private var recomputeTask: Task<Void, Never>?
+
+    /// `store` and `defaults` are injectable so a harness can run against a
+    /// scratch folder; `restoresSession: false` starts from the starter disc.
+    init(store: ProjectStore = .standard,
+         defaults: UserDefaults? = HoloDiscPaths.isOverridden ? nil : .standard,
+         restoresSession: Bool = true) {
+        session = ProjectSession(store: store)
+        self.defaults = defaults
+        if restoresSession { restoreSession() }
+        applyLaunchArgumentsIfPresent()
+        recentProjects = store.recentProjects()
+        render.cameraPitchDeg = 64
+        render.cameraDistanceMm = 248
+        selection = project.layers.last?.id
+        render.lightAzimuthDeg = project.lightAzimuthDeg
+        render.lightElevationDeg = project.lightElevationDeg
+        scheduleRecompute(debounce: false)
+        startDriveMonitor()
+        subscriptions.refreshAll()
+        Task.detached(priority: .utility) { [weak self] in
+            var table: [Illuminant: Int] = [:]
+            for light in Illuminant.allCases { table[light] = TiltAnimationSolver(illuminant: light).maxCleanFrames() }
+            let result = table
+            await MainActor.run { self?.cleanFrames = result }
+        }
+    }
+
+    // MARK: History
+
+    var canUndo: Bool { history.canUndo }
+    var canRedo: Bool { history.canRedo }
+
+    /// Continuous edits (slider drags, on-disc drags) coalesce into one step.
+    private func recordHistory(_ before: DiscProject) {
+        guard !applyingHistory else { return }
+        let now = Date()
+        if now.timeIntervalSince(lastChange) > 0.6 { history.record(before) }
+        lastChange = now
+    }
+
+    /// Start a fresh undo step for the next change (discrete actions).
+    func checkpoint() { lastChange = .distantPast }
+
+    func undo() {
+        guard let previous = history.undo(current: project) else { return }
+        applyHistory(previous)
+    }
+
+    func redo() {
+        guard let next = history.redo(current: project) else { return }
+        applyHistory(next)
+    }
+
+    private func applyHistory(_ state: DiscProject) {
+        applyingHistory = true
+        project = state
+        applyingHistory = false
+        render.lightElevationDeg = project.lightElevationDeg
+        render.lightAzimuthDeg = project.lightAzimuthDeg
+        checkpoint()
+        layerSelection.reconcile(validOrderedIDs: project.layers.map(\.id), fallbackToLast: true)
+    }
+
+    // MARK: Document
+
+    /// File name of the open document, or the disc title while it is unnamed.
+    var documentName: String {
+        currentDocumentURL?.deletingPathExtension().lastPathComponent ?? project.title
+    }
+
+    /// Short save state for the title bar and the HUD: "Saved", "Edited"…
+    /// Nil for a new project that was never changed.
+    var saveStateLabel: String? {
+        switch saveState {
+        case .saving: "Saving…"
+        case .failed: "Not Saved"
+        case .saved: hasUnsavedChanges ? "Edited" : "Saved"
+        case .idle: hasUnsavedChanges ? "Edited" : nil
+        }
+    }
+
+    /// `Midnight Mixtape — Saved`.
+    var windowTitle: String {
+        saveStateLabel.map { "\(documentName) — \($0)" } ?? documentName
+    }
+
+    /// Why the last save failed, while it is still unsaved.
+    var saveFailure: String? {
+        if case .failed(let message) = saveState { return message }
+        return nil
+    }
+
+    private static func describe(_ error: Error) -> String {
+        (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+    }
+
+    /// Mirror the session into the observed properties.
+    private func syncDocumentState(recents: Bool = false) {
+        currentDocumentURL = session.documentURL
+        lastSavedAt = session.lastSavedAt
+        hasUnsavedChanges = session.hasUnsavedChanges
+        if recents { recentProjects = session.store.recentProjects() }
+    }
+
+    /// Everything is on disk: say so.
+    private func noteSaved(recents: Bool = false) {
+        syncDocumentState(recents: recents)
+        saveState = lastSavedAt.map(SaveState.saved) ?? .idle
+    }
+
+    private func rememberDocument() {
+        if let currentDocumentURL {
+            defaults?.set(currentDocumentURL.path, forKey: Self.lastDocumentKey)
+        } else {
+            defaults?.removeObject(forKey: Self.lastDocumentKey)
+        }
+    }
+
+    /// Launch: reopen the last document, else the autosave, else keep the
+    /// starter disc (see `ProjectSession.restore`).
+    private func restoreSession() {
+        let restored = session.restore(lastDocumentPath: defaults?.string(forKey: Self.lastDocumentKey))
+        if let document = restored.document {
+            // Keep the remembered path when the last named document was merely unreachable
+            // (e.g. an external volume not yet mounted) and we fell back to the autosave.
+            show(document.project, remember: session.documentURL != nil || restored.problems.isEmpty)
+        } else {
+            noteSaved()
+            if restored.problems.isEmpty { rememberDocument() }
+        }
+        if !restored.problems.isEmpty {
+            errorMessage = restored.problems.joined(separator: "\n\n")
+        } else if !restored.archived.isEmpty {
+            status = "Unsaved work from an earlier session is in File › Open Recent"
+        }
+    }
+
+    /// Put `next` on screen as the open document, after the session adopted
+    /// it. Undo does not cross documents, and a freshly opened document has
+    /// nothing to save.
+    private func show(_ next: DiscProject, remember: Bool = true) {
+        autosaveTask?.cancel()
+        documentToken &+= 1
+        adoptingDocument = true
+        project = next
+        adoptingDocument = false
+        history.clear()
+        checkpoint()
+        selection = next.layers.last?.id
+        render.lightAzimuthDeg = next.lightAzimuthDeg
+        render.lightElevationDeg = next.lightElevationDeg
+        noteSaved(recents: true)
+        if remember { rememberDocument() }
+    }
+
+    /// Every project change lands here: mark it unsaved and auto-save once
+    /// the edits pause for `autosaveDelay`.
+    private func projectDidChange() {
+        session.noteChange()
+        if !hasUnsavedChanges { hasUnsavedChanges = true }
+        scheduleAutosave()
+    }
+
+    private func scheduleAutosave() {
+        autosaveTask?.cancel()
+        autosaveTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.autosaveDelay)
+            guard !Task.isCancelled else { return }
+            await self?.autosave()
+        }
+    }
+
+    /// Write the current snapshot on the session's save queue, off the main thread.
+    private func autosave() async {
+        guard session.hasUnsavedChanges else { return }
+        // Only a slow save (a large project) is worth announcing.
+        let token = documentToken
+        let notice = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled, let self, self.documentToken == token else { return }
+            self.saveState = .saving
+        }
+        let outcome = await session.autosave(project)
+        notice.cancel()
+        switch outcome {
+        case .saved(let date):
+            syncDocumentState()
+            saveState = .saved(date)
+        case .failed(let message):
+            saveState = .failed(message)
+        case .nothingToSave, .superseded:
+            // Superseded: another document is open now and has its own state.
+            break
+        }
+    }
+
+    /// Flush unsaved changes right now and wait for them to be on disk
+    /// (quit, app switch). Returns false when the write failed.
+    @discardableResult
+    func saveNowSync() -> Bool {
+        guard session.hasUnsavedChanges else { return true }
+        autosaveTask?.cancel()
+        do {
+            try session.saveNow(project)
+            noteSaved()
+            return true
+        } catch {
+            saveState = .failed(Self.describe(error))
+            return false
+        }
+    }
+
+    /// What happened to the project that was open before a New or Open.
+    private struct Departure {
+        /// Where unnamed work went (`Projects/Archive`), if there was any.
+        var archived: URL?
+
+        var note: String { archived == nil ? "" : " · the previous project is in File › Open Recent" }
+    }
+
+    /// Put the open project safely away before another one takes its place:
+    /// a named document is saved in place, unnamed work moves into
+    /// `Projects/Archive` and Open Recent (see `ProjectSession.leave`).
+    /// Returns nil — and the project stays open — when that failed.
+    private func leaveCurrentDocument() -> Departure? {
+        autosaveTask?.cancel()
+        do {
+            let departure = Departure(archived: try session.leave(project))
+            syncDocumentState(recents: true)
+            return departure
+        } catch {
+            let reason = Self.describe(error)
+            syncDocumentState()
+            if hasUnsavedChanges {
+                saveState = .failed(reason)
+                scheduleAutosave()
+            }
+            errorMessage = "Couldn’t put \(documentName) away safely, so it stays open.\n\n\(reason)"
+                + "\n\nUse File › Save As… to keep it somewhere else first."
+            return nil
+        }
+    }
+
+    /// File › New Project: archive unnamed work, then start from the starter disc.
+    func newProject() {
+        guard documentActionsAllowed(), let departure = leaveCurrentDocument() else { return }
+        openRequestID &+= 1
+        var fresh = DiscProject.starter()
+        fresh.discSpan = .full
+        fresh.spiralShearTrimDeg = SpiralCalibrationStore.shearTrimDeg(for: fresh.mediaPreset)
+        session.adoptNew()
+        show(fresh)
+        mode = .design
+        status = "New project" + departure.note
+    }
+
+    /// File › Open…
+    func openProject() {
+        guard documentActionsAllowed() else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Open HoloDisc Project"
+        panel.allowsMultipleSelection = false
+        panel.canChooseFiles = true
+        panel.treatsFilePackagesAsDirectories = false
+        panel.allowedContentTypes = [Self.projectType]
+        // Until Launch Services knows the package type (an unbundled debug
+        // run), `.holodisc` packages show up as plain folders: allow those.
+        panel.canChooseDirectories = UTType(ProjectStore.contentTypeIdentifier) == nil
+        panel.directoryURL = currentDocumentURL?.deletingLastPathComponent()
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        openProject(at: url)
+    }
+
+    /// Open the `.holodisc` package at `url` (Open…, Open Recent, Finder,
+    /// drag and drop). The current project is only put away once the new
+    /// one has loaded, so a damaged file changes nothing.
+    func openProject(at url: URL, afterOpen: (@MainActor () -> Void)? = nil) {
+        guard documentActionsAllowed() else { return }
+        guard ProjectStore.isProjectPackage(url) else {
+            errorMessage = "\(url.lastPathComponent) is not a HoloDisc project (.holodisc)."
+            return
+        }
+        guard !session.isOpen(url) else {
+            status = "\(documentName) is already open"
+            afterOpen?()
+            return
+        }
+        openRequestID &+= 1
+        let request = openRequestID
+        status = "Opening \(url.lastPathComponent)…"
+        Task {
+            do {
+                let document = try await Task.detached(priority: .userInitiated) {
+                    try ProjectStore.load(from: url)
+                }.value
+                // The user chose another Open or New Project while this file loaded.
+                guard request == openRequestID, documentActionsAllowed(), !session.isOpen(url) else { return }
+                guard let departure = leaveCurrentDocument() else {
+                    status = nil
+                    return
+                }
+                session.adopt(document, from: url)
+                show(document.project)
+                mode = .design
+                status = "Opened \(documentName)" + departure.note
+                afterOpen?()
+            } catch {
+                guard request == openRequestID else { return }
+                if !FileManager.default.fileExists(atPath: url.path) {
+                    recentProjects = session.store.removeRecent(url)
+                }
+                fail(error)
+            }
+        }
+    }
+
+    /// File › Save: write the document now; an unnamed project asks where.
+    func saveProject() {
+        do {
+            guard try session.saveDocument(project) else { return saveProjectAs() }
+            autosaveTask?.cancel()
+            noteSaved(recents: true)
+            status = "Saved \(documentName)"
+        } catch {
+            let reason = Self.describe(error)
+            saveState = .failed(reason)
+            errorMessage = "Couldn’t save \(documentName).\n\n\(reason)"
+        }
+    }
+
+    /// File › Save As…: choose a `.holodisc` package and continue in it.
+    func saveProjectAs() {
+        let panel = NSSavePanel()
+        panel.title = "Save HoloDisc Project"
+        panel.allowedContentTypes = [Self.projectType]
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.nameFieldStringValue = Self.suggestedFileName(documentName)
+        panel.directoryURL = currentDocumentURL?.deletingLastPathComponent()
+        guard panel.runModal() == .OK, var url = panel.url else { return }
+        if !ProjectStore.isProjectPackage(url) { url.appendPathExtension(ProjectStore.fileExtension) }
+        do {
+            try session.saveAs(project, to: url)
+            autosaveTask?.cancel()
+            documentToken &+= 1
+            noteSaved(recents: true)
+            rememberDocument()
+            status = "Saved \(documentName)"
+        } catch {
+            errorMessage = "Couldn’t save \(url.lastPathComponent).\n\n\(Self.describe(error))"
+        }
+    }
+
+    func clearRecentProjects() {
+        session.store.clearRecentProjects()
+        recentProjects = []
+    }
+
+    /// New / Open wait for a running burn: its sheet shows that project.
+    private func documentActionsAllowed() -> Bool {
+        guard !isBurning else {
+            status = "Finish or cancel the burn before switching projects"
+            return false
+        }
+        return true
+    }
+
+    /// The `.holodisc` package type (declared by the app bundle's Info.plist).
+    static let projectType = UTType(ProjectStore.contentTypeIdentifier)
+        ?? UTType(filenameExtension: ProjectStore.fileExtension, conformingTo: .package) ?? .package
+
+    /// A disc title as a file name: no path separators, never empty.
+    static func suggestedFileName(_ name: String) -> String {
+        let cleaned = name.components(separatedBy: CharacterSet(charactersIn: "/:")).joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (cleaned.isEmpty ? "Untitled" : cleaned) + "." + ProjectStore.fileExtension
+    }
+
+    // MARK: Recompute
+
+    /// Three-tier refresh so edits feel instant:
+    /// 1. the 3-D overlay mesh updates synchronously (60 fps drags / sliders),
+    /// 2. a coarse field draft lands ~30 ms after the last change,
+    /// 3. the full-resolution field + animation frames refine at ~200 ms.
+    func scheduleRecompute(debounce: Bool = true) {
+        recomputeTask?.cancel()
+        let snapshot = project
+        if snapshot.renderStyle == .stereoParallax3D && snapshot.animation.mode == .static3D {
+            stereoEyeAngles = snapshot.stereoEyePreviewTiltDeg()
+        }
+        isComputing = true
+        let placed = MultiviewProjector.placedMeshes(snapshot)
+        preview = TriangleMesh.merged(placed)
+        meshVersion &+= 1
+        recomputeTask = Task { [weak self] in
+            if debounce { try? await Task.sleep(for: .milliseconds(30)) }
+            guard !Task.isCancelled else { return }
+            let (draft, draftOuter) = await Task.detached(priority: .userInitiated) {
+                let d = AnimationComposer.compose(snapshot, placed: placed, options: .interactive)
+                return (d, d.activeOuterRadiusMm())
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            self.field = draft
+            self.cachedActiveOuterRadiusMm = draftOuter
+            self.isFieldDraft = true
+            self.fieldVersion &+= 1
+            if debounce { try? await Task.sleep(for: .milliseconds(170)) }
+            guard !Task.isCancelled else { return }
+            let result = await Task.detached(priority: .userInitiated) { () -> (HologramField, [TriangleMesh], Double?) in
+                let field = AnimationComposer.compose(snapshot, placed: placed, options: MultiviewProjector.Options())
+                let frames = snapshot.animation.mode == .static3D ? []
+                    : AnimationComposer.frameProjects(snapshot).map { MultiviewProjector.previewGeometry($0) }
+                return (field, frames, field.activeOuterRadiusMm())
+            }.value
+            guard !Task.isCancelled else { return }
+            self.field = result.0
+            self.framePreviews = result.1
+            self.cachedActiveOuterRadiusMm = result.2
+            self.isFieldDraft = false
+            self.fullFieldSnapshot = snapshot
+            self.fieldVersion &+= 1
+            self.isComputing = false
+        }
+    }
+
+    /// Full-resolution field for the current project (computes it now when
+    /// only a draft is on hand). With `burnMaster`, renders the 320 × 1536
+    /// master field used for export and burn.
+    @discardableResult
+    func ensureFullResField(burnMaster: Bool = false) async -> HologramField {
+        let snapshot = project
+        if burnMaster {
+            let placed = MultiviewProjector.placedMeshes(snapshot)
+            return await Task.detached(priority: .userInitiated) {
+                AnimationComposer.compose(snapshot, placed: placed, options: .burnMaster)
+            }.value
+        }
+        if !isFieldDraft, fullFieldSnapshot == snapshot, !field.brightness.isEmpty { return field }
+        let (full, outer) = await Task.detached(priority: .userInitiated) {
+            let f = AnimationComposer.compose(snapshot, options: MultiviewProjector.Options())
+            return (f, f.activeOuterRadiusMm())
+        }.value
+        if project == snapshot {
+            field = full
+            cachedActiveOuterRadiusMm = outer
+            isFieldDraft = false
+            fullFieldSnapshot = snapshot
+            fieldVersion &+= 1
+        }
+        return full
+    }
+
+    /// Frame shown at the current tilt (Animate mode overlay).
+    var currentFrameIndex: Int {
+        let k = project.animation.resolvedFrameCount
+        let range = TiltResponseModel.tiltRangeDeg
+        let x = (render.tiltDeg - range.lowerBound) / (range.upperBound - range.lowerBound)
+        return min(k - 1, max(0, Int(x * Double(k))))
+    }
+
+    var separation: TiltSeparationReport? { field.animation?.separation }
+
+    /// `project.animation` (a `$model.project.animation` binding collides with `Binding.animation(_:)`).
+    var discAnimation: DiscAnimation {
+        get { project.animation }
+        set { project.animation = newValue }
+    }
+
+    // MARK: Layers
+
+    var selectedLayerIDs: Set<UUID> { layerSelection.ids }
+    var selectedLayers: [DiscLayer] { project.layers.filter { layerSelection.contains($0.id) } }
+    var hasSelection: Bool { !layerSelection.isEmpty }
+    /// Front-to-back display order used in the Sidebar (`Layers`).
+    var displayLayers: [DiscLayer] { Array(project.layers.reversed()) }
+
+    func isLayerSelected(_ id: UUID) -> Bool {
+        layerSelection.contains(id)
+    }
+
+    func selectLayer(_ id: UUID, modifiers: SelectionModifiers = []) {
+        layerSelection.click(id, orderedIDs: displayLayers.map(\.id), modifiers: modifiers)
+    }
+
+    func selectAllLayers() {
+        layerSelection.selectAll(displayLayers.map(\.id))
+    }
+
+    func clearSelection() {
+        layerSelection.selectOnly(nil)
+    }
+
+    var selectedLayer: DiscLayer? { project.layers.first { $0.id == selection } }
+
+    func binding(for id: UUID) -> Binding<DiscLayer>? {
+        guard project.layers.contains(where: { $0.id == id }) else { return nil }
+        return Binding(
+            get: { [weak self] in self?.project.layers.first { $0.id == id } ?? DiscLayer(name: "", content: .model3D(.empty)) },
+            set: { [weak self] new in
+                guard let self, let i = self.project.layers.firstIndex(where: { $0.id == id }) else { return }
+                self.project.layers[i] = new
+            }
+        )
+    }
+
+    func add(_ layer: DiscLayer) {
+        checkpoint()
+        project.layers.append(layer)
+        selection = layer.id
+        mode = .design
+    }
+
+    private var nextAngle: Double { Double((project.layers.count * 67 + 270) % 360) }
+
+    func addCurvedText() {
+        let used = Set(project.layers.compactMap { $0.textSpec == nil ? nil : Int($0.angleDeg) })
+        let bottom = used.contains(90)
+        add(DiscLayer(name: bottom ? "SIDE A" : project.title,
+                      content: .curvedText3D(CurvedTextSpec(text: bottom ? "SIDE A" : project.title,
+                                                            fontSizeMm: 5, flipForBottomArc: bottom)),
+                      radiusMm: bottom ? 48 : 50, angleDeg: bottom ? 270 : 90, scale: 1, curveAroundDisc: true))
+    }
+
+    func addShape(_ shape: ParametricShape) {
+        add(DiscLayer(name: shape.label, content: .model3D(shape.mesh), radiusMm: 41, angleDeg: nextAngle, scale: 9,
+                      depthScale: 0.6))
+    }
+
+    func applyTemplate(_ template: StarterTemplate) {
+        checkpoint()
+        var next = template.project(title: project.title)
+        next.mediaFiles = project.mediaFiles
+        next.discSpan = project.discSpan
+        next.mediaPreset = project.mediaPreset
+        next.spiralShearTrimDeg = project.spiralShearTrimDeg
+        next.trimUnusedOuterMargin = project.trimUnusedOuterMargin
+        project = next
+        selection = project.layers.last?.id
+        stereoEyePreview = .center
+        mode = next.animation.mode == .tiltFlipbook ? .animate : .design
+        status = "Applied \(template.label)"
+    }
+
+    /// Switch hologram render style cleanly, defaulting `.stereoParallax3D` to
+    /// straight-on `.ultraBrightPair` + `.uprightTopArc` and static 3D without
+    /// clobbering the user's saved flipbook `frameCount` or `illuminant`.
+    func setRenderStyle(_ style: HologramRenderStyle) {
+        guard project.renderStyle != style else { return }
+        checkpoint()
+        var next = project
+        next.renderStyle = style
+        var note: String?
+        if style == .stereoParallax3D {
+            if next.stereoViewPreset == nil {
+                next.stereoViewPreset = .continuousFullBand8
+            }
+            if next.animation.mode != .static3D {
+                next.animation.mode = .static3D
+                note = "Switched to Static 3D for binocular stereo"
+            }
+        }
+        stereoEyePreview = .center
+        project = next
+        if let note { status = note }
+    }
+
+    func setStereoViewPreset(_ preset: StereoViewPreset) {
+        guard project.stereoViewPreset != preset else { return }
+        checkpoint()
+        var next = project
+        next.stereoViewPreset = preset
+        stereoEyePreview = .center
+        project = next
+    }
+
+    func setStereoProjectionMode(_ mode: StereoProjectionMode) {
+        guard project.stereoProjectionMode != mode else { return }
+        checkpoint()
+        project.stereoProjectionMode = mode
+    }
+
+    func setMediaPosition(_ position: MediaPosition) {
+        guard project.mediaPosition != position else { return }
+        checkpoint()
+        project.mediaPosition = position
+    }
+
+    /// Switch BD-R media stock and recall its saved per-spindle straightness trim.
+    /// Update burn coverage instantly without re-merging 3D meshes or re-composing the hologram field
+    /// when no playable disc media band is affected.
+    func setDiscSpan(_ span: DiscSpan) {
+        guard project.discSpan != span else { return }
+        let skipRecompute = project.mediaFiles.isEmpty
+        suppressNextEqualityCheck = true
+        suppressNextRecompute = skipRecompute
+        project.discSpan = span
+        suppressNextEqualityCheck = false
+        suppressNextRecompute = false
+        if skipRecompute { fullFieldSnapshot?.discSpan = span }
+    }
+
+    func setTrimUnusedOuterMargin(_ enabled: Bool) {
+        guard project.trimUnusedOuterMargin != enabled else { return }
+        suppressNextEqualityCheck = true
+        suppressNextRecompute = true
+        project.trimUnusedOuterMargin = enabled
+        suppressNextEqualityCheck = false
+        suppressNextRecompute = false
+        fullFieldSnapshot?.trimUnusedOuterMargin = enabled
+    }
+
+    func setMediaPreset(_ preset: BluRayMediaPreset) {
+        guard project.mediaPreset != preset else { return }
+        checkpoint()
+        let trim = SpiralCalibrationStore.shearTrimDeg(for: preset)
+        suppressNextEqualityCheck = true
+        suppressNextRecompute = true
+        var next = project
+        next.mediaPreset = preset
+        next.spiralShearTrimDeg = trim
+        project = next
+        suppressNextEqualityCheck = false
+        suppressNextRecompute = false
+        fullFieldSnapshot?.mediaPreset = preset
+        fullFieldSnapshot?.spiralShearTrimDeg = trim
+    }
+
+    /// Update and persist per-spindle spiral straightness calibration for the active media preset.
+    func setSpiralShearTrimDeg(_ deg: Double) {
+        let clamped = deg.isFinite ? min(45.0, max(-45.0, deg.rounded())) : 0.0
+        SpiralCalibrationStore.setShearTrimDeg(clamped, for: project.mediaPreset)
+        if abs(project.spiralShearTrimDeg - clamped) > 1e-9 {
+            suppressNextEqualityCheck = true
+            suppressNextRecompute = true
+            project.spiralShearTrimDeg = clamped
+            suppressNextEqualityCheck = false
+            suppressNextRecompute = false
+            fullFieldSnapshot?.spiralShearTrimDeg = clamped
+        }
+    }
+
+    /// Load the 30-second Quick 7 mm calibration spoke pattern onto the canvas (undoable via ⌘Z).
+    func previewCalibrationSpokes() {
+        checkpoint()
+        project = DiscProject.calibrationSpokes(
+            preset: project.mediaPreset,
+            shearTrimDeg: project.spiralShearTrimDeg
+        )
+        selection = nil
+        mode = .design
+        status = "Loaded 30s Calibration Spokes (⌘Z restores your design)"
+    }
+
+    /// Load the `HOLODISC_3D_DEPTH_V1` rotating 3D parallax showcase onto the canvas (undoable via ⌘Z).
+    func previewRotating3DShowcase(preset: BluRayMediaPreset? = nil, shearTrimDeg: Double? = nil) {
+        checkpoint()
+        let resolvedPreset = preset ?? .cmcmagBA5
+        let resolvedShear = shearTrimDeg ?? -3.0
+        project = DiscProject.rotating3DShowcase(
+            preset: resolvedPreset,
+            shearTrimDeg: resolvedShear
+        )
+        selection = nil
+        mode = .animate
+        status = "Loaded \(DiscProject.rotating3DShowcaseTitle) (\(resolvedPreset.label) · ⌘Z restores your design)"
+    }
+
+    /// Load the `HOLODISC_STEREO_V2` true binocular stereo showcase onto the canvas (undoable via ⌘Z).
+    func previewTrueStereoShowcase(preset: BluRayMediaPreset? = nil,
+                                   shearTrimDeg: Double? = nil,
+                                   viewPreset: StereoViewPreset = .ultraBrightPair) {
+        checkpoint()
+        let resolvedPreset = preset ?? .cmcmagBA5
+        let resolvedShear = shearTrimDeg ?? -3.0
+        project = DiscProject.trueStereoShowcase(
+            preset: resolvedPreset,
+            shearTrimDeg: resolvedShear,
+            viewPreset: viewPreset
+        )
+        selection = nil
+        mode = .design
+        status = "Loaded \(DiscProject.trueStereoShowcaseTitle) (\(resolvedPreset.label) · \(viewPreset.shortLabel) · ⌘Z restores your design)"
+    }
+
+    /// Load the full-disc `HOLODISC_CAL_V1` diagnostic pattern (12 clock spokes, 5 radius target rings,
+    /// and 6-sector Vernier shear sweep) onto the canvas (undoable via ⌘Z).
+    func previewCalibrationDiagnostic(preset: BluRayMediaPreset? = nil, shearTrimDeg: Double? = nil) {
+        checkpoint()
+        let resolvedPreset = preset ?? project.mediaPreset
+        let resolvedShear = shearTrimDeg ?? SpiralCalibrationStore.shearTrimDeg(for: resolvedPreset)
+        project = DiscProject.calibrationDiagnostic(
+            preset: resolvedPreset,
+            shearTrimDeg: resolvedShear
+        )
+        selection = nil
+        mode = .design
+        status = "Loaded \(DiscProject.calibrationDiagnosticTitle) Diagnostic (\(resolvedPreset.label) · ⌘Z restores your design)"
+    }
+
+    /// Optional CLI launch flags for automated/manual calibration workflows:
+    /// `--calibration-diagnostic [--preset cmcmagBA5] [--shear 0]`.
+    private func applyLaunchArgumentsIfPresent() {
+        let args = CommandLine.arguments
+        guard args.contains("--calibration-diagnostic") else { return }
+        var preset: BluRayMediaPreset = .cmcmagBA5
+        if let idx = args.firstIndex(of: "--preset"), idx + 1 < args.count,
+           let parsed = BluRayMediaPreset(rawValue: args[idx + 1]) {
+            preset = parsed
+        }
+        var shear = 0.0
+        if let idx = args.firstIndex(of: "--shear"), idx + 1 < args.count,
+           let parsed = Double(args[idx + 1]), parsed.isFinite {
+            shear = parsed
+        }
+        adoptingDocument = true
+        project = DiscProject.calibrationDiagnostic(preset: preset, shearTrimDeg: shear)
+        adoptingDocument = false
+        mode = .design
+        status = "Loaded \(DiscProject.calibrationDiagnosticTitle) (\(preset.label))"
+    }
+
+    func duplicateSelection() {
+        let ids = selectedLayerIDs
+        guard !ids.isEmpty else { return }
+        var nextLayers: [DiscLayer] = []
+        nextLayers.reserveCapacity(project.layers.count + ids.count)
+        var createdIDs: [UUID] = []
+        for layer in project.layers {
+            nextLayers.append(layer)
+            if ids.contains(layer.id) {
+                var copy = layer
+                copy.id = UUID()
+                copy.name += " Copy"
+                copy.angleDeg = DiscLayer.normalizedAngle(copy.angleDeg + 30)
+                nextLayers.append(copy)
+                createdIDs.append(copy.id)
+            }
+        }
+        guard !createdIDs.isEmpty else { return }
+        checkpoint()
+        project.layers = nextLayers
+        layerSelection.set(Set(createdIDs), orderedIDs: displayLayers.map(\.id))
+    }
+
+    func duplicateLayer(_ id: UUID) {
+        guard let i = project.layers.firstIndex(where: { $0.id == id }) else { return }
+        checkpoint()
+        var copy = project.layers[i]
+        copy.id = UUID()
+        copy.name += " Copy"
+        copy.angleDeg = DiscLayer.normalizedAngle(copy.angleDeg + 30)
+        project.layers.insert(copy, at: i + 1)
+        selection = copy.id
+    }
+
+    func mirrorSelection() {
+        let ids = selectedLayerIDs
+        guard !ids.isEmpty else { return }
+        var next = project.layers
+        var changed = false
+        for i in next.indices where ids.contains(next[i].id) {
+            let isCover = next[i].kind != .curvedText3D && next[i].fillMode == .cover
+            guard !isCover else { continue }
+            next[i] = next[i].mirrored()
+            changed = true
+        }
+        guard changed else { return }
+        checkpoint()
+        project.layers = next
+    }
+
+    func mirrorLayer(_ id: UUID) {
+        guard let i = project.layers.firstIndex(where: { $0.id == id }) else { return }
+        checkpoint()
+        project.layers[i] = project.layers[i].mirrored()
+    }
+
+    func snapSelectionToRing() {
+        let ids = selectedLayerIDs
+        guard !ids.isEmpty else { return }
+        var next = project.layers
+        var changed = false
+        for i in next.indices where ids.contains(next[i].id) {
+            let isCover = next[i].kind != .curvedText3D && next[i].fillMode == .cover
+            guard !isCover else { continue }
+            next[i].radiusMm = PolarSnap.nearestRing(next[i].radiusMm)
+            next[i].angleDeg = PolarSnap.snap(radiusMm: next[i].radiusMm,
+                                              angleDeg: next[i].angleDeg, enabled: true).angleDeg
+            changed = true
+        }
+        guard changed else { return }
+        checkpoint()
+        project.layers = next
+    }
+
+    func snapLayerToRing(_ id: UUID) {
+        guard let i = project.layers.firstIndex(where: { $0.id == id }) else { return }
+        checkpoint()
+        project.layers[i].radiusMm = PolarSnap.nearestRing(project.layers[i].radiusMm)
+        project.layers[i].angleDeg = PolarSnap.snap(radiusMm: project.layers[i].radiusMm,
+                                                    angleDeg: project.layers[i].angleDeg, enabled: true).angleDeg
+    }
+
+    func toggleSelectionVisibility() {
+        let ids = selectedLayerIDs
+        guard !ids.isEmpty else { return }
+        let selected = project.layers.filter { ids.contains($0.id) }
+        guard !selected.isEmpty else { return }
+        let targetVisible = !selected.contains(where: \.isVisible)
+        var next = project.layers
+        for i in next.indices where ids.contains(next[i].id) {
+            next[i].isVisible = targetVisible
+        }
+        checkpoint()
+        project.layers = next
+    }
+
+    func canMoveSelection(by delta: Int) -> Bool {
+        canMoveLayers(selectedLayerIDs, in: project.layers, by: delta)
+    }
+
+    func moveSelection(by delta: Int) {
+        var next = project.layers
+        guard HoloDiscCore.moveLayers(selectedLayerIDs, in: &next, by: delta) else { return }
+        checkpoint()
+        project.layers = next
+    }
+
+    func setSpectralTintForSelection(_ tint: LayerSpectralTint) {
+        let ids = selectedLayerIDs
+        guard !ids.isEmpty else { return }
+        var next = project.layers
+        var changed = false
+        for i in next.indices where ids.contains(next[i].id) {
+            if next[i].spectralTint != tint {
+                next[i].spectralTint = tint
+                changed = true
+            }
+        }
+        guard changed else { return }
+        checkpoint()
+        project.layers = next
+    }
+
+    func renameLayer(_ id: UUID, to newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let i = project.layers.firstIndex(where: { $0.id == id }) else { return }
+        guard project.layers[i].name != trimmed else { return }
+        checkpoint()
+        project.layers[i].name = trimmed
+    }
+
+    /// Reorder layers from front-to-back display order (as shown in the Sidebar) back into `project.layers`.
+    func moveLayers(fromDisplayOffsets offsets: IndexSet, toDisplayOffset destination: Int) {
+        var displayOrder = displayLayers
+        let effectiveOffsets = expandedDisplayMoveOffsets(
+            offsets,
+            selectedIDs: selectedLayerIDs,
+            displayLayers: displayOrder
+        )
+        displayOrder.move(fromOffsets: effectiveOffsets, toOffset: destination)
+        let reordered = Array(displayOrder.reversed())
+        guard reordered != project.layers else { return }
+        checkpoint()
+        project.layers = reordered
+    }
+
+    private static let onboardingCompletedKey = "HoloDisc.completedAgentOnboarding.v1"
+
+    func maybeShowOnboardingOnFirstLaunch() {
+        let env = ProcessInfo.processInfo.environment
+        if HoloDiscPaths.isOverridden || env["HOLODISC_SNAPSHOT_QA"] != nil { return }
+        guard let defaults else { return }
+        if !defaults.bool(forKey: Self.onboardingCompletedKey) {
+            showOnboardingSheet = true
+        }
+    }
+
+    func completeAgentOnboarding() {
+        defaults?.set(true, forKey: Self.onboardingCompletedKey)
+        showOnboardingSheet = false
+    }
+
+    func toggleSidebar() {
+        withAnimation(.easeInOut(duration: 0.18)) {
+            columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
+        }
+    }
+
+    func toggleInspector() {
+        withAnimation(.easeInOut(duration: 0.18)) {
+            showInspector.toggle()
+        }
+    }
+
+    func togglePlayback() {
+        if mode == .animate {
+            rocking.toggle()
+        } else {
+            spinning.toggle()
+        }
+    }
+
+    private func scheduleStatusAutoClear() {
+        statusClearTask?.cancel()
+        guard let current = status, exportProgress == nil, !isBurning, !isEjecting else { return }
+        statusClearTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3.6))
+            guard !Task.isCancelled, let self else { return }
+            if self.status == current, self.exportProgress == nil, !self.isBurning, !self.isEjecting {
+                withAnimation(.easeOut(duration: 0.25)) { self.status = nil }
+            }
+        }
+    }
+
+    func move(_ id: UUID, by delta: Int) {
+        guard let i = project.layers.firstIndex(where: { $0.id == id }) else { return }
+        let j = i + delta
+        guard project.layers.indices.contains(j) else { return }
+        checkpoint()
+        project.layers.swapAt(i, j)
+    }
+
+    func delete(_ id: UUID) {
+        let wasSelected = layerSelection.contains(id)
+        checkpoint()
+        project.layers.removeAll { $0.id == id }
+        if project.animation.flipbook?.layerID == id { project.animation.flipbook = nil }
+        layerSelection.reconcile(validOrderedIDs: project.layers.map(\.id), fallbackToLast: wasSelected)
+    }
+
+    func deleteSelection() {
+        let ids = selectedLayerIDs
+        guard !ids.isEmpty else { return }
+        checkpoint()
+        var next = project
+        next.layers.removeAll { ids.contains($0.id) }
+        if let flipID = next.animation.flipbook?.layerID, ids.contains(flipID) {
+            next.animation.flipbook = nil
+        }
+        project = next
+        layerSelection.reconcile(validOrderedIDs: project.layers.map(\.id), fallbackToLast: true)
+    }
+
+    func setTextArc(_ id: UUID, _ arc: TextArcPlacement) {
+        guard let i = project.layers.firstIndex(where: { $0.id == id }) else { return }
+        checkpoint()
+        project.layers[i].setTextArc(arc)
+        scheduleRecompute(debounce: false)
+    }
+
+    func setSymmetryMode(_ id: UUID, _ mode: SymmetryMode) {
+        guard let i = project.layers.firstIndex(where: { $0.id == id }) else { return }
+        checkpoint()
+        project.layers[i].setSymmetryMode(mode, nudgeOffAxis: true)
+        scheduleRecompute(debounce: false)
+    }
+
+    func setSymmetryCount(_ id: UUID, _ count: Int) {
+        guard let i = project.layers.firstIndex(where: { $0.id == id }) else { return }
+        checkpoint()
+        let range = project.layers[i].symmetryMode.countRange
+        project.layers[i].repeatCount = min(range.upperBound, max(range.lowerBound, count))
+        scheduleRecompute(debounce: false)
+    }
+
+    func setFillMode(_ id: UUID, _ mode: LayerFillMode) {
+        guard let i = project.layers.firstIndex(where: { $0.id == id }),
+              project.layers[i].kind != .curvedText3D else { return }
+        checkpoint()
+        project.layers[i].fillMode = mode
+        scheduleRecompute(debounce: false)
+    }
+
+    func toggleVisibility(_ id: UUID) {
+        guard let i = project.layers.firstIndex(where: { $0.id == id }) else { return }
+        checkpoint()
+        project.layers[i].isVisible.toggle()
+    }
+
+    // MARK: On-disc manipulation
+
+    private var dragGrab: (layer: UUID, dRadius: Double, dAngle: Double, pickHeight: Double, mirroredGrab: Bool)?
+
+    /// Pick at a normalised view point; returns true when a layer drag begins.
+    func beginDiscPress(view v: SIMD2<Double>, aspect: Float) -> Bool {
+        guard mode == .design else { return false }
+        // Prefer the lifted 3-D overlay surface the user actually sees, then the disc plane.
+        var candidates: [Double] = []
+        if render.showOverlay { candidates.append(render.overlayLiftMm + 0.7) }
+        candidates.append(0)
+        var found: (point: SIMD2<Double>, layer: DiscLayer, instance: LayerSymmetryInstance, height: Double)?
+        for height in candidates {
+            if let p = render.discPoint(view: v, height: height, aspect: aspect),
+               let hit = DiscHitTester.hit(at: p, in: project.layers) {
+                found = (p, hit.layer, hit.instance, height)
+                break
+            }
+        }
+        guard let found else { return false }
+        let layer = found.layer
+        let flags = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+        let modifiers = SelectionModifiers(eventFlags: flags)
+        selectLayer(layer.id, modifiers: modifiers)
+        if !modifiers.isEmpty {
+            dragGrab = nil
+            return true
+        }
+        let polar = DiscHitTester.polar(found.point)
+        if layer.fillMode == .cover && layer.kind != .curvedText3D {
+            dragGrab = (layer.id, 0, layer.rotationDeg - polar.angleDeg, found.height, false)
+        } else if found.instance.mirrorLocalX {
+            // Relative grab: dragging any copy moves the whole symmetry group. A mirrored
+            // copy moves opposite in angle so the copy under the cursor tracks it.
+            dragGrab = (layer.id, layer.radiusMm - polar.radiusMm, layer.angleDeg + polar.angleDeg, found.height, true)
+        } else {
+            dragGrab = (layer.id, layer.radiusMm - polar.radiusMm, layer.angleDeg - polar.angleDeg, found.height, false)
+        }
+        checkpoint()
+        return true
+    }
+
+    func dragDisc(view v: SIMD2<Double>, aspect: Float) {
+        guard let grab = dragGrab, let p = render.discPoint(view: v, height: grab.pickHeight, aspect: aspect),
+              let i = project.layers.firstIndex(where: { $0.id == grab.layer }) else { return }
+        let polar = DiscHitTester.polar(p)
+        if project.layers[i].fillMode == .cover && project.layers[i].kind != .curvedText3D {
+            var rot = (polar.angleDeg + grab.dAngle).truncatingRemainder(dividingBy: 360)
+            if rot > 180 { rot -= 360 } else if rot <= -180 { rot += 360 }
+            if snapEnabled {
+                rot = (rot / PolarSnap.angleStepDeg).rounded() * PolarSnap.angleStepDeg
+                if rot <= -180 { rot += 360 }
+            }
+            activeSnap = nil
+            project.layers[i].rotationDeg = rot
+            return
+        }
+        let isText = project.layers[i].kind == .curvedText3D
+        let rawAngle = grab.mirroredGrab ? (grab.dAngle - polar.angleDeg) : (polar.angleDeg + grab.dAngle)
+        let snapped = PolarSnap.snap(radiusMm: polar.radiusMm + grab.dRadius,
+                                     angleDeg: rawAngle, enabled: snapEnabled,
+                                     radiusRange: isText ? 26...56 : 20...58)
+        activeSnap = snapped
+        project.layers[i].radiusMm = snapped.radiusMm
+        project.layers[i].angleDeg = snapped.angleDeg
+    }
+
+    func endDiscDrag() {
+        dragGrab = nil
+        activeSnap = nil
+    }
+
+    func clickEmptyDisc() {
+        guard mode == .design else { return }
+        let flags = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+        guard SelectionModifiers(eventFlags: flags).isEmpty else { return }
+        clearSelection()
+    }
+
+    // MARK: Import
+
+    static let modelTypes: [UTType] = ModelImporter.supportedExtensions.compactMap { UTType(filenameExtension: $0) }
+    static let designTypes: [UTType] = DesignReliefImporter.supportedExtensions.compactMap { UTType(filenameExtension: $0) }
+
+    func applyViewingPreset(_ preset: ViewingConfigurationPreset) {
+        viewingPreset = preset
+        preset.apply(to: &render)
+        showBowtieGuide = preset.showsBowtieGuide
+        if preset == .bdTurntable360 {
+            spinning = true
+        } else if preset == .bdWideStereo || preset == .dvdStereo {
+            spinning = false
+        }
+        status = "\(preset.label) · \(preset.viewingGuide)"
+    }
+
+    func importModel(_ url: URL, includeOnDisc: Bool = false, name: String? = nil, centerpiece: Bool = false) {
+        let name = name ?? url.deletingPathExtension().lastPathComponent
+        let token = documentToken
+        let quickSplat = url.pathExtension.lowercased() == "splat"
+        status = quickSplat ? "Sculpting Gaussian splat \(url.lastPathComponent)…" : "Importing \(url.lastPathComponent)…"
+        Task {
+            do {
+                let (mesh, isSplat) = try await Task.detached(priority: .userInitiated) {
+                    let splat = GaussianSplatImporter.isGaussianSplatFile(url)
+                    let loaded = try ModelImporter.load(url)
+                    return (loaded, splat)
+                }.value
+                guard documentToken == token else { return }
+                add(DiscLayer(name: name, content: .model3D(mesh), radiusMm: 41,
+                              angleDeg: centerpiece ? 270 : nextAngle, scale: centerpiece ? 13 : 10, depthScale: 0.7))
+                if includeOnDisc { addMedia([url], crate: .threeD) }
+                status = isSplat
+                    ? "Imported Gaussian splat · \(url.lastPathComponent) · \(mesh.triangleCount) triangles"
+                    : "Imported \(url.lastPathComponent) · \(mesh.triangleCount) triangles"
+            } catch {
+                guard documentToken == token else { return }
+                fail(error)
+            }
+        }
+    }
+
+    func importDesign(_ url: URL) {
+        let name = url.deletingPathExtension().lastPathComponent
+        let token = documentToken
+        status = "Rasterising \(url.lastPathComponent)…"
+        Task {
+            do {
+                let bitmap = try await Task.detached { try DesignReliefImporter.loadBitmap(url) }.value
+                guard documentToken == token else { return }
+                add(DiscLayer(name: name, content: .design2D(bitmap, ReliefSettings()), radiusMm: 41,
+                              angleDeg: nextAngle, scale: 10, depthScale: 1))
+                status = "Embossed \(url.lastPathComponent) · \(bitmap.width)×\(bitmap.height) px"
+            } catch {
+                guard documentToken == token else { return }
+                fail(error)
+            }
+        }
+    }
+
+    /// Animated GIF / APNG or a multi-file PNG/JPEG sequence → tilt flipbook.
+    func importFlipbook(_ urls: [URL]) {
+        let name = urls.count == 1 ? urls[0].deletingPathExtension().lastPathComponent : "Flipbook"
+        let token = documentToken
+        status = "Decoding frames…"
+        Task {
+            do {
+                let frames = try await Task.detached {
+                    urls.count == 1 ? try FlipbookImporter.frames(url: urls[0]) : try FlipbookImporter.frames(sequence: urls)
+                }.value
+                guard documentToken == token else { return }
+                checkpoint()
+                var layer = DiscLayer(name: name, content: .design2D(frames[0], ReliefSettings()), radiusMm: 41,
+                                      angleDeg: 270, scale: 13, depthScale: 1)
+                layer.carrierPeriodUm = 1.0
+                if let old = project.animation.flipbook?.layerID { project.layers.removeAll { $0.id == old } }
+                project.layers.append(layer)
+                project.animation.flipbook = Flipbook(name: name, frames: frames, layerID: layer.id)
+                project.animation.mode = .tiltFlipbook
+                selection = layer.id
+                mode = .animate
+                status = "Flipbook \(name) · \(frames.count) frames on the tilt timeline"
+            } catch {
+                guard documentToken == token else { return }
+                fail(error)
+            }
+        }
+    }
+
+    func clearFlipbook() {
+        checkpoint()
+        project.animation.flipbook = nil
+    }
+
+    nonisolated static func inferredCrate(for url: URL) -> MixtapeCrate {
+        let ext = url.pathExtension.lowercased()
+        switch ext {
+        case "mp3", "wav", "flac", "m4a", "aac", "aiff", "aif", "ogg", "opus", "alac":
+            return .audio
+        case "mp4", "mov", "m4v", "mkv", "webm", "avi":
+            return .video
+        case "png", "jpg", "jpeg", "heic", "tiff", "tif", "webp", "gif", "svg", "pdf":
+            return .images
+        case "usdz", "usd", "usda", "usdc", "obj", "stl", "ply", "splat", "dae", "abc", "glb", "gltf":
+            return .threeD
+        default:
+            return .extras
+        }
+    }
+
+    func addMedia(_ urls: [URL], crate: MixtapeCrate? = nil) {
+        let token = documentToken
+        Task {
+            do {
+                let files = try await Task.detached {
+                    try urls.flatMap { url in
+                        var isDir: ObjCBool = false
+                        let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+                        let folder: String
+                        if let crate {
+                            folder = crate.folder
+                        } else if exists && isDir.boolValue {
+                            folder = ""
+                        } else {
+                            folder = Self.inferredCrate(for: url).folder
+                        }
+                        return try MediaFile.collect(url, under: folder)
+                    }
+                }.value
+                guard documentToken == token else { return }
+                checkpoint()
+                let incoming = Set(files.map(\.discPath))
+                project.mediaFiles.removeAll { incoming.contains($0.discPath) }
+                project.mediaFiles += files
+                if project.discSpan.fixedClusters.map({ $0 < project.minimumClusters }) ?? false {
+                    project.discSpan = .autoFit
+                }
+                let target = crate.map { " to /\($0.folder)/" } ?? ""
+                status = "Added \(files.count) file\(files.count == 1 ? "" : "s")\(target) · \(formatBytes(project.mediaBytes)) total"
+            } catch {
+                guard documentToken == token else { return }
+                fail(error)
+            }
+        }
+    }
+
+    func removeMedia(_ id: UUID) {
+        checkpoint()
+        project.mediaFiles.removeAll { $0.id == id }
+    }
+
+    func mediaFiles(in crate: MixtapeCrate) -> [MediaFile] {
+        project.mediaFiles.filter { $0.discPath.hasPrefix(crate.folder + "/") }
+    }
+
+    /// Route dropped / opened files: a `.holodisc` project opens (it is a
+    /// folder on disk, so it must be caught before it becomes disc media),
+    /// models → 3-D layer, animations → flipbook, artwork → relief, anything
+    /// else (incl. folders) → disc media.
+    private struct ClassifiedImport: Sendable {
+        var packages: [URL] = []
+        var nonPackages: [URL] = []
+        var flipbookSequence: [URL] = []
+        var models: [URL] = []
+        var animatedFlipbooks: [URL] = []
+        var designs: [URL] = []
+        var media: [URL] = []
+    }
+
+    func importFiles(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let currentMode = mode
+        let token = documentToken
+        Task {
+            // Classify off the main thread so disk header probes (project packages, animated GIF/APNG,
+            // Gaussian splats) never stall drag-and-drop on the UI thread.
+            let classified = await Task.detached(priority: .userInitiated) { () -> ClassifiedImport in
+                var out = ClassifiedImport()
+                for url in urls {
+                    if ProjectStore.isProjectPackage(url) {
+                        out.packages.append(url)
+                    } else {
+                        out.nonPackages.append(url)
+                    }
+                }
+                guard out.packages.isEmpty else { return out }
+                if currentMode == .mixtape {
+                    out.media = out.nonPackages
+                    return out
+                }
+                let stills = out.nonPackages.filter { FlipbookImporter.stillExtensions.contains($0.pathExtension.lowercased()) }
+                if currentMode == .animate, stills.count >= 2, stills.count == out.nonPackages.count {
+                    out.flipbookSequence = stills
+                    return out
+                }
+                for url in out.nonPackages {
+                    let ext = url.pathExtension.lowercased()
+                    if ModelImporter.canImport(url) {
+                        out.models.append(url)
+                    } else if ["gif", "png", "apng", "webp"].contains(ext), FlipbookImporter.isAnimated(url) {
+                        out.animatedFlipbooks.append(url)
+                    } else if DesignReliefImporter.canImport(url) {
+                        out.designs.append(url)
+                    } else {
+                        out.media.append(url)
+                    }
+                }
+                return out
+            }.value
+            guard documentToken == token else { return }
+
+            if let package = classified.packages.first {
+                let others = classified.nonPackages
+                let extraProjects = classified.packages.count - 1
+                openProject(at: package) { [weak self = self] in
+                    guard let self else { return }
+                    if !others.isEmpty { self.importFiles(others) }
+                    if extraProjects > 0 {
+                        let plural = extraProjects == 1 ? "project was" : "projects were"
+                        let note = "\(extraProjects) other \(plural) not opened (one project at a time)"
+                        self.status = self.status.map { "\($0) · \(note)" } ?? note
+                    }
+                }
+                return
+            }
+            if !classified.flipbookSequence.isEmpty {
+                importFlipbook(classified.flipbookSequence)
+                return
+            }
+            for url in classified.models { importModel(url) }
+            for url in classified.animatedFlipbooks { importFlipbook([url]) }
+            for url in classified.designs { importDesign(url) }
+            if !classified.media.isEmpty { addMedia(classified.media) }
+        }
+    }
+
+    func handleDrop(_ providers: [NSItemProvider], crate: MixtapeCrate? = nil) -> Bool {
+        let usable = providers.filter { $0.canLoadObject(ofClass: URL.self) }
+        guard !usable.isEmpty else { return false }
+        Task {
+            let urls = await Self.urls(from: usable)
+            guard !urls.isEmpty else { return }
+            if let crate { addMedia(urls, crate: crate) } else { importFiles(urls) }
+        }
+        return true
+    }
+
+    static func urls(from providers: [NSItemProvider]) async -> [URL] {
+        var out: [URL] = []
+        for provider in providers {
+            let url: URL? = await withCheckedContinuation { continuation in
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in continuation.resume(returning: url) }
+            }
+            if let url { out.append(url) }
+        }
+        return out
+    }
+
+    // MARK: Panels
+
+    func openPanel(types: [UTType]?, directories: Bool = false, multiple: Bool = true) -> [URL] {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = multiple
+        panel.canChooseDirectories = directories
+        panel.canChooseFiles = true
+        if let types { panel.allowedContentTypes = types }
+        return panel.runModal() == .OK ? panel.urls : []
+    }
+
+    func chooseImport() {
+        let urls = openPanel(types: nil, directories: true)
+        if !urls.isEmpty { importFiles(urls) }
+    }
+
+    func chooseFlipbook() {
+        let urls = openPanel(types: [.gif, .png, .jpeg, .heic, .tiff, .webP])
+        if !urls.isEmpty { importFlipbook(urls) }
+    }
+
+    func chooseMedia(for crate: MixtapeCrate?) {
+        let urls = openPanel(types: nil, directories: true)
+        if !urls.isEmpty { addMedia(urls, crate: crate) }
+    }
+
+    // MARK: Mixtape
+
+    func applyBlueprint(_ bp: MixtapeBlueprint) {
+        checkpoint()
+        var next = project
+        next.title = bp.volumeName
+        func setArc(_ text: String, bottom: Bool) {
+            guard !text.isEmpty else { return }
+            if let i = next.layers.firstIndex(where: { $0.textSpec?.flipForBottomArc == bottom }),
+               var spec = next.layers[i].textSpec {
+                spec.text = text
+                next.layers[i].content = .curvedText3D(spec)
+                next.layers[i].name = text
+            } else {
+                next.layers.append(DiscLayer(
+                    name: text, content: .curvedText3D(CurvedTextSpec(text: text, fontSizeMm: bottom ? 4.4 : 5.6,
+                                                                      trackingEm: 0.12, flipForBottomArc: bottom)),
+                    radiusMm: bottom ? 48 : 50, angleDeg: bottom ? 270 : 90, scale: 1, curveAroundDisc: true,
+                    carrierPeriodUm: bottom ? 1.19 : 1.02))
+            }
+        }
+        setArc(bp.topArcText, bottom: false)
+        setArc(bp.bottomArcText, bottom: true)
+        if !next.layers.contains(where: { $0.kind == .model3D }) {
+            next.layers.insert(DiscLayer(name: bp.centerShape.label, content: .model3D(bp.centerShape.mesh), radiusMm: 41,
+                                         angleDeg: 270, scale: 11, depthScale: 0.6), at: 0)
+        }
+        next.animation.mode = .tiltFlipbook
+        next.animation.flipbook = nil
+        next.animation.preset = bp.recommendedAnimation.motion
+        next.animation.frameCount = bp.recommendedAnimation.frames
+        do {
+            let dir = Self.mixtapeDirectory.appending(path: bp.volumeName, directoryHint: .isDirectory)
+            let docs = try MixtapeCurator.writeDocuments(bp, into: dir)
+            let fresh = try docs.flatMap { try MediaFile.collect($0) }
+            let paths = Set(fresh.map(\.discPath))
+            next.mediaFiles.removeAll { paths.contains($0.discPath) }
+            next.mediaFiles += fresh
+            if next.discSpan.fixedClusters.map({ $0 < next.minimumClusters }) ?? false { next.discSpan = .autoFit }
+        } catch {
+            fail(error)
+        }
+        project = next
+        layerSelection.reconcile(validOrderedIDs: project.layers.map(\.id), fallbackToLast: true)
+        status = "Applied \(bp.volumeName) · title, arcs, \(bp.recommendedAnimation.motion.label) animation, liner notes"
+    }
+
+    func generateCenterpiece(prompt: String) {
+        meshy.prompt = prompt
+        meshy.includeOnDisc = true
+        meshy.mode = .text
+        showMeshySheet = true
+        meshy.generate { [weak self] url in self?.importModel(url, includeOnDisc: true, name: "Centerpiece", centerpiece: true) }
+    }
+
+    static var mixtapeDirectory: URL { HoloDiscPaths.mixtapes }
+
+    // MARK: Generate
+
+    /// A generation is running in one of the two sheets. Opening the other sheet would close
+    /// this one and cancel the run — for Meshy, a job that is already paid for — so the
+    /// commands below leave a working sheet alone.
+    var isGenerating: Bool { meshy.isWorking || depth.isWorking }
+
+    /// Prompt or photo → Depth Pro 2 → hologram relief (⇧⌘D).
+    func openDepthStudio() {
+        guard !meshy.isWorking else { return NSSound.beep() }
+        if depth.source == .saved { depth.source = .prompt }
+        showMeshySheet = false
+        showDepthSheet = true
+    }
+
+    /// Meshy text / image → 3-D model (⇧⌘G).
+    func openMeshyStudio() {
+        guard !depth.isWorking else { return NSSound.beep() }
+        if meshy.mode == .saved { meshy.mode = .text }
+        showDepthSheet = false
+        showMeshySheet = true
+    }
+
+    /// Everything generated before: Meshy models and depth holograms on disk.
+    func openSavedAssets() {
+        guard !isGenerating else { return NSSound.beep() }
+        meshy.mode = .saved
+        showDepthSheet = false
+        showMeshySheet = true
+    }
+
+    /// A second click while the relief is still being built must not add it twice.
+    @ObservationIgnored private var addingHologram = false
+
+    /// A relief sits like imported artwork: centred in the data zone, full depth
+    /// (or full-disc CSS `cover` when built as a hole-aware mandala).
+    private func addHologramRelief(_ mesh: TriangleMesh, name: String, fillMode: LayerFillMode = .ring) {
+        add(DiscLayer(name: name, content: .model3D(mesh), radiusMm: 41, angleDeg: nextAngle, scale: 12,
+                      depthScale: 1, fillMode: fillMode))
+        status = "Added \(name) · \(mesh.triangleCount) triangles"
+    }
+
+    /// “Add 3D Hologram to Disc”: the relief on screen in the depth sheet
+    /// becomes a layer (selected, auto-saved with the project) and the sheet
+    /// closes. A relief that cannot be built stays in the sheet, which says why.
+    func addDepthHologram() {
+        let studio = depth
+        guard studio.hasDepth, !studio.isWorking, !addingHologram else { return }
+        let name = studio.layerName
+        let isMandala = studio.framing == .discMandala || studio.settings.annularMask
+        if isMandala && !studio.settings.annularMask {
+            studio.settings.annularMask = true
+        }
+        let token = documentToken
+        addingHologram = true
+        Task {
+            defer { addingHologram = false }
+            guard let mesh = try? await studio.currentMesh(), documentToken == token else { return }
+            addHologramRelief(mesh, name: name, fillMode: isMandala ? .cover : .ring)
+            studio.rememberSettings()
+            showDepthSheet = false
+        }
+    }
+
+    /// Tune a saved depth hologram again in the depth sheet (not while it is generating:
+    /// loading would replace that run).
+    func adjustSavedDepth(_ asset: SavedDepthAsset) {
+        guard !isGenerating else { return NSSound.beep() }
+        depth.load(asset)
+        showMeshySheet = false
+        showDepthSheet = true
+    }
+
+    /// Put a saved depth hologram back on the disc with the settings it was
+    /// last tuned with. Returns what went wrong (shown in the list), if anything.
+    func addSavedDepth(_ asset: SavedDepthAsset) async -> String? {
+        let token = documentToken
+        do {
+            let mesh = try await Task.detached(priority: .userInitiated) {
+                let cache = DepthCacheStore()
+                return try DepthReliefBuilder.buildMesh(
+                    cache.loadDepth(asset),
+                    normalMap: cache.loadNormalMap(asset),
+                    settings: asset.settings.clamped
+                )
+            }.value
+            guard documentToken == token else { return nil }
+            addHologramRelief(mesh, name: DepthStudio.layerName(for: asset),
+                              fillMode: asset.settings.annularMask ? .cover : .ring)
+            return nil
+        } catch {
+            return Self.describe(error)
+        }
+    }
+
+    /// Put a model from the Meshy cache back on the disc. Returns what went
+    /// wrong (shown in the list), if anything.
+    func addSavedMesh(_ asset: SavedMeshAsset) async -> String? {
+        let token = documentToken
+        do {
+            let url = asset.url
+            let mesh = try await Task.detached(priority: .userInitiated) { try ModelImporter.load(url) }.value
+            guard documentToken == token else { return nil }
+            add(DiscLayer(name: asset.name, content: .model3D(mesh), radiusMm: 41, angleDeg: nextAngle, scale: 10,
+                          depthScale: 0.7))
+            status = "Added \(asset.name) · \(mesh.triangleCount) triangles"
+            return nil
+        } catch {
+            return Self.describe(error)
+        }
+    }
+
+    // MARK: AI Disc Designer
+
+    func openDesignAgent() {
+        if !showInspector {
+            withAnimation(.easeInOut(duration: 0.18)) { showInspector = true }
+        }
+        inspectorTab = .agent
+        focusAgentInputToken &+= 1
+    }
+
+    func openReviewPanel() {
+        if !showInspector {
+            withAnimation(.easeInOut(duration: 0.18)) { showInspector = true }
+        }
+        inspectorTab = .review
+    }
+
+    @discardableResult
+    func applyDesignPlan(_ plan: DiscDesignPlan) -> DiscDesignApplyReport {
+        var next = project
+        let report = DiscDesignEngine.apply(plan, to: &next)
+        if report.didChange {
+            checkpoint()
+            project = next
+            render.lightElevationDeg = project.lightElevationDeg
+            render.lightAzimuthDeg = project.lightAzimuthDeg
+            if let lastAdded = report.addedLayerIDs.last {
+                selection = lastAdded
+            } else {
+                layerSelection.reconcile(validOrderedIDs: project.layers.map(\.id), fallbackToLast: true)
+            }
+            status = report.badges.isEmpty ? report.summary : "AI Agent · \(report.badges.joined(separator: ", "))"
+        }
+        if let vp = report.viewingPreset {
+            applyViewingPreset(vp)
+        }
+        return report
+    }
+
+    func fulfillPrismLayers(_ request: DeferredAssetRequest.PrismLayers, layers: [DiscLayer]) {
+        guard !layers.isEmpty else { return }
+        checkpoint()
+        var next = project
+        if let placeholderID = request.placeholderLayerID,
+           let index = next.layers.firstIndex(where: { $0.id == placeholderID }) {
+            next.layers.remove(at: index)
+            next.layers.insert(contentsOf: layers, at: index)
+        } else {
+            next.layers.append(contentsOf: layers)
+        }
+        selection = layers.first?.id
+        project = next
+        status = "Placed \(layers.count) prism layers for \(request.name)"
+    }
+
+    func fulfillDeferredAsset(_ request: DeferredAssetRequest, content: LayerContent) {
+        checkpoint()
+        var next = project
+        if let placeholderID = request.placeholderLayerID,
+           let index = next.layers.firstIndex(where: { $0.id == placeholderID }) {
+            next.layers[index].content = content
+            selection = placeholderID
+        } else {
+            let layer = request.placement.layer(name: request.name, content: content)
+            next.layers.append(layer)
+            selection = layer.id
+        }
+        project = next
+        status = "Placed \(request.name)"
+    }
+
+    // MARK: Export
+
+    func makeWriter(field: HologramField? = nil) throws -> HybridISOWriter {
+        try HybridISOWriter(project: project, field: field ?? self.field)
+    }
+
+    func exportISO() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "iso") ?? .data]
+        panel.nameFieldStringValue = "\(project.title.lowercased())-\(project.discClusters)c.iso"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        exportISO(to: url)
+    }
+
+    func exportISO(to url: URL) {
+        exportProgress = 0
+        status = "Writing \(url.lastPathComponent)…"
+        Task {
+            status = "Building master hologram field…"
+            let snapshot = project
+            let masterField = await ensureFullResField(burnMaster: true)
+            status = "Writing \(url.lastPathComponent)…"
+            let writer: HybridISOWriter
+            do { writer = try HybridISOWriter(project: snapshot, field: masterField) } catch {
+                exportProgress = nil
+                return fail(error)
+            }
+            let progress = ProgressRelay()
+            let name = url.lastPathComponent
+            let total = writer.plan.totalClusters
+            let poll = Task { @MainActor in
+                var eta = BurnETATracker(startTime: ProcessInfo.processInfo.systemUptime)
+                while !Task.isCancelled {
+                    let fraction = progress.fraction
+                    let live = eta.update(at: ProcessInfo.processInfo.systemUptime,
+                                          clustersWritten: Int(fraction * Double(total)), totalClusters: total)
+                    self.exportProgress = fraction
+                    self.status = Self.exportStatus(name, fraction: fraction,
+                                                    remainingSeconds: live.estimatedRemainingSeconds)
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+            }
+            defer { poll.cancel() }
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try writer.write(to: url) { done, total in progress.fraction = Double(done) / Double(total) }
+                }.value
+                poll.cancel()
+                exportProgress = nil
+                status = "Exported \(url.lastPathComponent) · \(formatBytes(writer.plan.totalBytes))"
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } catch {
+                poll.cancel()
+                exportProgress = nil
+                fail(error)
+            }
+        }
+    }
+
+    /// HUD line while an image is written: `Writing disc.iso · 42% · ~38 s left`.
+    static func exportStatus(_ name: String, fraction: Double, remainingSeconds: Double?) -> String {
+        let percent = Int((min(1, max(0, fraction)) * 100).rounded(.down))
+        var line = "Writing \(name) · \(percent)%"
+        if fraction < 1, let remainingSeconds { line += " · " + BurnETATracker.formatRemaining(remainingSeconds) }
+        return line
+    }
+
+    // MARK: Optical drives
+
+    /// Poll attached drives every 3 s (cheap IORegistry walk, never during a
+    /// burn or eject). Probing only happens when the attached set changes.
+    private func startDriveMonitor() {
+        driveMonitor?.cancel()
+        driveMonitor = Task { [weak self] in
+            while !Task.isCancelled {
+                if let self, !self.isBurning, !self.isEjecting {
+                    let found = await Task.detached(priority: .utility) { OpticalBurner.availableDrives() }.value
+                    self.applyDrives(found, forceProbe: false)
+                }
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+    }
+
+    private static func signature(_ drives: [OpticalDrive]) -> [String] {
+        drives.filter { !$0.isVirtual }.map { "\($0.id)|\($0.bsdName ?? "-")" }
+    }
+
+    private func applyDrives(_ found: [OpticalDrive], forceProbe: Bool) {
+        let changed = Self.signature(found) != Self.signature(drives)
+        drives = found
+        let previous = selectedDrive
+        if let refreshed = found.first(where: { $0.id == previous.id && $0.isVirtual == previous.isVirtual }) {
+            selectedDrive = refreshed
+        } else {
+            selectedDrive = found.first { !$0.isVirtual } ?? .virtualDryRun
+        }
+        // A newly attached real drive takes over from the virtual burner.
+        if changed, selectedDrive.isVirtual, let real = found.first(where: { !$0.isVirtual }) { selectedDrive = real }
+        let selectionChanged = selectedDrive.id != previous.id || selectedDrive.isVirtual != previous.isVirtual
+        if forceProbe {
+            probeSelectedDrive()
+        } else if changed || selectionChanged {
+            if selectedDrive.isVirtual {
+                probeTask?.cancel()
+                isProbingDrive = false
+                driveProbe = nil
+                driveProbeError = nil
+            } else {
+                probeSelectedDrive()
+            }
+        }
+    }
+
+    func refreshDrives(probe: Bool = false) {
+        Task {
+            let found = await Task.detached(priority: .userInitiated) { OpticalBurner.availableDrives() }.value
+            applyDrives(found, forceProbe: probe)
+        }
+    }
+
+    func selectDrive(_ drive: OpticalDrive) {
+        selectedDrive = drive
+        probeSelectedDrive()
+    }
+
+    func probeSelectedDrive() {
+        guard !isBurning else { return }
+        probeTask?.cancel()
+        isProbingDrive = true
+        driveProbe = nil
+        driveProbeError = nil
+        let drive = selectedDrive
+        let burner = burner
+        probeTask = Task {
+            let result: Result<DiscProbe, Error>
+            do { result = .success(try await burner.probe(drive)) } catch { result = .failure(error) }
+            // Same drive, not the same value: an eject refreshes the
+            // selection's media node while this probe waits behind it.
+            guard !Task.isCancelled, selectedDrive.id == drive.id, selectedDrive.isVirtual == drive.isVirtual
+            else { return }
+            isProbingDrive = false
+            switch result {
+            case .success(let probe): driveProbe = probe
+            case .failure(let error):
+                if error is CancellationError {
+                    // The burner dropped this probe to hand the bus to a burn
+                    // or to an eject of another drive; that is not a drive
+                    // error. Ask again behind whatever took the queue.
+                    if !isBurning { probeSelectedDrive() }
+                } else {
+                    driveProbeError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                }
+            }
+        }
+    }
+
+    /// Eject exactly one drive: `drive` when a view names it, otherwise
+    /// (toolbar, Disc menu) the `connectedDrive` those controls display.
+    /// The virtual burner has no tray, and its selection never redirects an
+    /// eject to some physical drive the caller did not name.
+    func ejectDisc(drive: OpticalDrive? = nil) {
+        guard !isEjecting, !isBurning else { return }
+        guard let target = drive ?? connectedDrive else {
+            status = "No optical drive connected"
+            return
+        }
+        if target.isVirtual {
+            status = "Virtual Dry-Run has no disc to eject"
+            return
+        }
+        let targetIsSelected = !selectedDrive.isVirtual && selectedDrive.id == target.id
+        if targetIsSelected {
+            // The burner cancels its probe of this drive; drop ours with it.
+            probeTask?.cancel()
+            isProbingDrive = false
+        }
+        isEjecting = true
+        status = "Ejecting \(target.displayName)…"
+        let burner = burner
+        Task {
+            defer { isEjecting = false }
+            var ejected = false
+            do {
+                try await burner.eject(target)
+                ejected = true
+                if !selectedDrive.isVirtual, selectedDrive.id == target.id {
+                    driveProbe = nil
+                    driveProbeError = "Tray open · insert a blank BD-R"
+                }
+                status = "Ejected disc from \(target.displayName)"
+            } catch {
+                fail(error)
+            }
+            let found = await Task.detached(priority: .utility) { OpticalBurner.availableDrives() }.value
+            drives = found
+            if !selectedDrive.isVirtual, selectedDrive.id == target.id,
+               let refreshed = found.first(where: { $0.id == target.id }) {
+                selectedDrive = refreshed
+            }
+            // A failed eject leaves the disc in place; show its state again.
+            if !ejected, !selectedDrive.isVirtual, selectedDrive.id == target.id { probeSelectedDrive() }
+        }
+    }
+
+    func fail(_ error: Error) {
+        errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        status = nil
+    }
+
+    // MARK: Camera
+
+    func resetView() {
+        let lamp = (project.lightAzimuthDeg, project.lightElevationDeg)
+        let flags = (render.twinOrders, render.dvdGlare, render.showOverlay)
+        render = DiscRenderSettings()
+        render.cameraPitchDeg = 64
+        render.cameraDistanceMm = 248
+        render.lightAzimuthDeg = lamp.0
+        render.lightElevationDeg = lamp.1
+        (render.twinOrders, render.dvdGlare, render.showOverlay) = flags
+        stereoEyePreview = .center
+        spinning = false
+    }
+
+    func commitLamp() {
+        project.lightAzimuthDeg = render.lightAzimuthDeg
+        project.lightElevationDeg = render.lightElevationDeg
+    }
+}
+
+/// Lock-free-enough progress relay from the writer thread to the UI poller.
+final class ProgressRelay: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0.0
+    var fraction: Double {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
+}
+
+extension SelectionModifiers {
+    init(eventFlags flags: NSEvent.ModifierFlags) {
+        var result: SelectionModifiers = []
+        if flags.contains(.shift) { result.insert(.shift) }
+        if flags.contains(.command) { result.insert(.command) }
+        self = result
+    }
+}

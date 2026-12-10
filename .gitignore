@@ -1,0 +1,6 @@
+node_modules/
+.DS_Store
+*.iso
+macos/.build/
+macos/dist/
+macos/.swiftpm/
