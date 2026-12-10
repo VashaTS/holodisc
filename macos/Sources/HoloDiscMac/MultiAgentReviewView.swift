@@ -408,7 +408,6 @@ struct MultiAgentReviewView: View {
                     .background(Color.black)
             }
             .frame(minWidth: 720, minHeight: 520)
-            .preferredColorScheme(.dark)
         }
         .onAppear {
             subs.refreshAll()

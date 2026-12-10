@@ -1,6 +1,7 @@
 import AppKit
 import HoloDiscCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Native collapsible left studio sidebar (`NavigationSplitView` sidebar column):
 /// Pinned Disc Overview & Quick Add bar on top, independently scrolling Layers list in the middle
@@ -8,9 +9,15 @@ import SwiftUI
 /// Starter Looks + Saved 3D Assets controls at the bottom so adding many layers never pushes tools off-screen.
 struct SidebarView: View {
     @Bindable var model: StudioModel
+    @Environment(\.openSettings) private var openSettings
+    @State private var renamingTitle = false
+    @State private var titleDraft = ""
+    @FocusState private var titleFocused: Bool
     @State private var renamingLayerID: UUID?
     @State private var renameDraft = ""
     @State private var showStarterLooks = false
+    @State private var draggingLayerID: UUID?
+    @State private var dropInsertionIndex: Int?
     @FocusState private var renameFocused: Bool
 
     /// Layers displayed front-to-back (topmost layer first).
@@ -42,38 +49,57 @@ struct SidebarView: View {
 
     private var discOverviewButton: some View {
         let isSelected = !model.hasSelection && model.mode == .design
-        return Button {
+        return HStack(spacing: 8) {
+            if renamingTitle {
+                TextField("Disc title", text: $titleDraft)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .focused($titleFocused)
+                    .onSubmit { commitTitleRename() }
+                    .onExitCommand { cancelTitleRename() }
+                    .onChange(of: titleFocused) { _, focused in
+                        if !focused { commitTitleRename() }
+                    }
+            } else {
+                Text(model.project.title.isEmpty ? "Untitled Disc" : model.project.title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Spacer(minLength: 4)
+
+            SidebarHomeButton {
+                model.returnToHome()
+            }
+        }
+        .padding(.vertical, 6)
+        .padding(.horizontal, 8)
+        .background(
+            isSelected ? Theme.accent.opacity(0.16) : Theme.surfaceSubtle,
+            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            beginTitleRename()
+        }
+        .onTapGesture(count: 1) {
+            guard !renamingTitle else { return }
             model.clearSelection()
             model.mode = .design
             if !model.showInspector { model.toggleInspector() }
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: model.project.renderStyle.creativeSymbol)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(isSelected ? Theme.accent : .secondary)
-                    .frame(width: 18, height: 18)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(model.project.title.isEmpty ? "Untitled Disc" : model.project.title)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Text(model.project.renderStyle.creativeLabel)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 4)
-            }
-            .padding(.vertical, 5)
-            .padding(.horizontal, 7)
-            .background(
-                isSelected ? Theme.accent.opacity(0.16) : Theme.surfaceSubtle,
-                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-            )
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .help("Show Disc Settings & Hologram Style")
+        .contextMenu {
+            Button("Rename") { beginTitleRename() }
+            Button("Disc Settings") {
+                model.clearSelection()
+                model.mode = .design
+                if !model.showInspector { model.toggleInspector() }
+            }
+        }
+        .help("Click for Disc Settings · Double-click to rename")
     }
 
     private var pinnedQuickAddBar: some View {
@@ -81,7 +107,6 @@ struct SidebarView: View {
             Text("Quick Add")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, 2)
 
             HStack(spacing: 5) {
                 SidebarQuickTile(
@@ -93,9 +118,17 @@ struct SidebarView: View {
                 }
 
                 Menu {
-                    ForEach(ParametricShape.allCases) { shape in
+                    ForEach(ParametricShape.standardShapes) { shape in
                         Button { model.addShape(shape) } label: {
                             Label(shape.label, systemImage: shape.symbol)
+                        }
+                    }
+                    Divider()
+                    Section("Platonic Solids") {
+                        ForEach(ParametricShape.platonicSolids) { shape in
+                            Button { model.addShape(shape) } label: {
+                                Label(shape.label, systemImage: shape.symbol)
+                            }
                         }
                     }
                 } label: {
@@ -129,7 +162,6 @@ struct SidebarView: View {
                 SidebarQuickTile(
                     title: "Photo",
                     symbol: "wand.and.stars",
-                    accentIcon: true,
                     disabled: model.meshy.isWorking,
                     help: "Turn a prompt or photo into a 3D hologram with Depth Pro 2 (⇧⌘D)"
                 ) {
@@ -137,7 +169,7 @@ struct SidebarView: View {
                 }
 
                 SidebarQuickTile(
-                    title: "AI 3D",
+                    title: "3D",
                     symbol: "cube.transparent",
                     disabled: model.depth.isWorking,
                     help: "Generate a 3D model with Meshy (⇧⌘G)"
@@ -159,88 +191,9 @@ struct SidebarView: View {
     // MARK: - Scrolling Layers List
 
     private var layersList: some View {
-        List {
-            layersSection
-        }
-        .listStyle(.sidebar)
-        .scrollContentBackground(.hidden)
-    }
-
-    private var layersSection: some View {
-        Section {
-            if displayLayers.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("No layers yet")
-                        .font(Theme.labelMedium)
-                        .foregroundStyle(.secondary)
-                    Text("Use Quick Add above or pick a Starter Look below.")
-                        .font(Theme.caption)
-                        .foregroundStyle(Theme.textFaint)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button {
-                        showStarterLooks = true
-                    } label: {
-                        Label("Browse Starter Looks…", systemImage: "sparkles")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(Theme.accent)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.top, 2)
-                }
-                .padding(.vertical, 6)
-                .padding(.horizontal, 4)
-            } else {
-                let selectedCount = model.selectedLayerIDs.count
-                let selected = model.selectedLayers
-                let anySelectedVisible = selected.contains(where: \.isVisible)
-                let hasNonCoverSelection = selected.contains { $0.kind == .curvedText3D || $0.fillMode != .cover }
-                let canMoveSelectionForward = model.canMoveSelection(by: 1)
-                let canMoveSelectionBackward = model.canMoveSelection(by: -1)
-                ForEach(displayLayers) { layer in
-                    SidebarLayerRow(
-                        layer: layer,
-                        icon: layerIcon(layer),
-                        isSelected: model.isLayerSelected(layer.id),
-                        selectedCount: selectedCount,
-                        anySelectedVisible: anySelectedVisible,
-                        hasNonCoverSelection: hasNonCoverSelection,
-                        canMoveSelectionForward: canMoveSelectionForward,
-                        canMoveSelectionBackward: canMoveSelectionBackward,
-                        isTopmost: layer.id == displayLayers.first?.id,
-                        isBottommost: layer.id == displayLayers.last?.id,
-                        isRenaming: renamingLayerID == layer.id,
-                        renameDraft: $renameDraft,
-                        renameFocused: $renameFocused,
-                        onSelect: { modifiers in
-                            model.selectLayer(layer.id, modifiers: modifiers)
-                            if model.mode != .design { model.mode = .design }
-                        },
-                        onToggleVisibility: { model.toggleVisibility(layer.id) },
-                        onBeginRename: { beginRename(layer) },
-                        onCommitRename: { commitRename(layer.id) },
-                        onDuplicate: { model.duplicateLayer(layer.id) },
-                        onMirror: { model.mirrorLayer(layer.id) },
-                        onSnapToRing: { model.snapLayerToRing(layer.id) },
-                        onBringForward: { model.move(layer.id, by: 1) },
-                        onSendBackward: { model.move(layer.id, by: -1) },
-                        onDelete: { model.delete(layer.id) },
-                        onDuplicateSelection: { model.duplicateSelection() },
-                        onMirrorSelection: { model.mirrorSelection() },
-                        onSnapSelectionToRing: { model.snapSelectionToRing() },
-                        onToggleSelectionVisibility: { model.toggleSelectionVisibility() },
-                        onBringSelectionForward: { model.moveSelection(by: 1) },
-                        onSendSelectionBackward: { model.moveSelection(by: -1) },
-                        onDeleteSelection: { model.deleteSelection() }
-                    )
-                    .listRowInsets(EdgeInsets(top: 1, leading: 6, bottom: 1, trailing: 6))
-                }
-                .onMove { offsets, destination in
-                    model.moveLayers(fromDisplayOffsets: offsets, toDisplayOffset: destination)
-                }
-            }
-        } header: {
-            let totalCount = model.project.layers.count
-            let selectedCount = model.selectedLayerIDs.count
+        let totalCount = model.project.layers.count
+        let selectedCount = model.selectedLayerIDs.count
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Text("Layers")
                     .font(.system(size: 11, weight: .semibold))
@@ -251,45 +204,152 @@ struct SidebarView: View {
                         .foregroundStyle(selectedCount > 1 ? Theme.accent : Theme.textFaint)
                 }
                 Spacer()
-                Menu {
-                    Button { model.addCurvedText() } label: {
-                        Label("Curved Text", systemImage: "textformat")
-                    }
-                    Menu {
-                        ForEach(ParametricShape.allCases) { shape in
-                            Button { model.addShape(shape) } label: {
-                                Label(shape.label, systemImage: shape.symbol)
-                            }
-                        }
-                    } label: {
-                        Label("3D Shape", systemImage: "star")
-                    }
-                    Divider()
-                    Button { model.openDepthStudio() } label: {
-                        Label("Photo → 3D Hologram…", systemImage: "wand.and.stars")
-                    }
-                    .disabled(model.meshy.isWorking)
-                    Button { model.openMeshyStudio() } label: {
-                        Label("AI 3D Model (Meshy)…", systemImage: "cube.transparent")
-                    }
-                    .disabled(model.depth.isWorking)
-                    Divider()
-                    Button { model.chooseImport() } label: {
-                        Label("Import File…", systemImage: "square.and.arrow.down")
-                    }
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 20, height: 18)
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("Add a new layer")
-                .accessibilityLabel("Add layer")
             }
+            .padding(.horizontal, 10)
+            .padding(.top, 9)
+            .padding(.bottom, 4)
+
+            ScrollView {
+                if displayLayers.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("No layers yet")
+                            .font(Theme.labelMedium)
+                            .foregroundStyle(.secondary)
+                        Text("Use Quick Add above or pick a Starter Look below.")
+                            .font(Theme.caption)
+                            .foregroundStyle(Theme.textFaint)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button {
+                            showStarterLooks = true
+                        } label: {
+                            Label("Browse Starter Looks…", systemImage: "sparkles")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(Theme.accent)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 2)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                } else {
+                    let layers = displayLayers
+                    let selected = model.selectedLayers
+                    let anySelectedVisible = selected.contains(where: \.isVisible)
+                    let hasNonCoverSelection = selected.contains { $0.kind == .curvedText3D || $0.fillMode != .cover }
+                    let canMoveSelectionForward = model.canMoveSelection(by: 1)
+                    let canMoveSelectionBackward = model.canMoveSelection(by: -1)
+                    LazyVStack(spacing: 2) {
+                        ForEach(Array(layers.enumerated()), id: \.element.id) { idx, layer in
+                            SidebarLayerRow(
+                                layer: layer,
+                                icon: layerIcon(layer),
+                                isSelected: model.isLayerSelected(layer.id),
+                                selectedCount: selectedCount,
+                                anySelectedVisible: anySelectedVisible,
+                                hasNonCoverSelection: hasNonCoverSelection,
+                                canMoveSelectionForward: canMoveSelectionForward,
+                                canMoveSelectionBackward: canMoveSelectionBackward,
+                                isTopmost: idx == 0,
+                                isBottommost: idx == layers.count - 1,
+                                isRenaming: renamingLayerID == layer.id,
+                                renameDraft: $renameDraft,
+                                renameFocused: $renameFocused,
+                                onSelect: { modifiers in
+                                    draggingLayerID = nil
+                                    dropInsertionIndex = nil
+                                    model.selectLayer(layer.id, modifiers: modifiers)
+                                    if model.mode != .design { model.mode = .design }
+                                },
+                                onToggleVisibility: { model.toggleVisibility(layer.id) },
+                                onBeginRename: { beginRename(layer) },
+                                onCommitRename: { commitRename(layer.id) },
+                                onDuplicate: { model.duplicateLayer(layer.id) },
+                                onMirror: { model.mirrorLayer(layer.id) },
+                                onSnapToRing: { model.snapLayerToRing(layer.id) },
+                                onBringForward: { model.move(layer.id, by: 1) },
+                                onSendBackward: { model.move(layer.id, by: -1) },
+                                onDelete: { model.delete(layer.id) },
+                                onDuplicateSelection: { model.duplicateSelection() },
+                                onMirrorSelection: { model.mirrorSelection() },
+                                onSnapSelectionToRing: { model.snapSelectionToRing() },
+                                onToggleSelectionVisibility: { model.toggleSelectionVisibility() },
+                                onBringSelectionForward: { model.moveSelection(by: 1) },
+                                onSendSelectionBackward: { model.moveSelection(by: -1) },
+                                onDeleteSelection: { model.deleteSelection() }
+                            )
+                            .opacity(draggingLayerID == layer.id ? 0.42 : 1.0)
+                            .overlay(alignment: .top) {
+                                if dropInsertionIndex == idx {
+                                    LayerDropInsertionLine()
+                                        .offset(y: -1)
+                                }
+                            }
+                            .overlay(alignment: .bottom) {
+                                if idx == layers.count - 1, dropInsertionIndex == layers.count {
+                                    LayerDropInsertionLine()
+                                        .offset(y: 1)
+                                }
+                            }
+                            .onDrag {
+                                draggingLayerID = layer.id
+                                return NSItemProvider(object: layer.id.uuidString as NSString)
+                            } preview: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: layerIcon(layer))
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(Theme.accent)
+                                    Text(layer.name)
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Theme.panel, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(Theme.accent.opacity(0.5), lineWidth: 1)
+                                )
+                            }
+                            .onDrop(
+                                of: [UTType.plainText, UTType.text],
+                                delegate: LayerRowDropDelegate(
+                                    rowIndex: idx,
+                                    rowHeight: 30,
+                                    layers: layers,
+                                    selectedLayerIDs: model.selectedLayerIDs,
+                                    draggingLayerID: $draggingLayerID,
+                                    dropInsertionIndex: $dropInsertionIndex,
+                                    onMove: { sourceIndex, destination in
+                                        model.moveLayers(fromDisplayOffsets: IndexSet(integer: sourceIndex), toDisplayOffset: destination)
+                                    }
+                                )
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 2)
+                }
+            }
+            .onHover { hovering in
+                if hovering && draggingLayerID != nil && NSEvent.pressedMouseButtons == 0 {
+                    draggingLayerID = nil
+                    dropInsertionIndex = nil
+                }
+            }
+            .onDrop(
+                of: [UTType.plainText, UTType.text],
+                delegate: LayerListTailDropDelegate(
+                    layers: displayLayers,
+                    selectedLayerIDs: model.selectedLayerIDs,
+                    draggingLayerID: $draggingLayerID,
+                    dropInsertionIndex: $dropInsertionIndex,
+                    onMove: { sourceIndex, destination in
+                        model.moveLayers(fromDisplayOffsets: IndexSet(integer: sourceIndex), toDisplayOffset: destination)
+                    }
+                )
+            )
         }
     }
 
@@ -323,6 +383,14 @@ struct SidebarView: View {
                 ) {
                     model.openSavedAssets()
                 }
+
+                SidebarFooterButton(
+                    title: "Settings",
+                    symbol: "gearshape",
+                    help: "Open Settings (⌘,)"
+                ) {
+                    openSettings()
+                }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
@@ -337,6 +405,27 @@ struct SidebarView: View {
         case .design2D: model.project.animation.flipbook?.layerID == layer.id ? "film" : "photo"
         case .curvedText3D: "textformat"
         }
+    }
+
+    private func beginTitleRename() {
+        titleDraft = model.project.title
+        renamingTitle = true
+        titleFocused = true
+    }
+
+    private func commitTitleRename() {
+        guard renamingTitle else { return }
+        let trimmed = titleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty, trimmed != model.project.title {
+            model.project.title = trimmed
+        }
+        renamingTitle = false
+        titleFocused = false
+    }
+
+    private func cancelTitleRename() {
+        renamingTitle = false
+        titleFocused = false
     }
 
     private func beginRename(_ layer: DiscLayer) {
@@ -467,6 +556,7 @@ private struct SidebarLayerRow: View {
             in: RoundedRectangle(cornerRadius: 6, style: .continuous)
         )
         .contentShape(Rectangle())
+        .focusEffectDisabled()
         .onHover { hovered = $0 }
         .onTapGesture {
             guard !isRenaming else { return }
@@ -487,32 +577,67 @@ private struct SidebarLayerRow: View {
         }
         .contextMenu {
             if isSelected && selectedCount > 1 {
-                Button("Duplicate \(selectedCount) Layers") { onDuplicateSelection() }
+                Button { onDuplicateSelection() } label: {
+                    Label("Duplicate \(selectedCount) Layers", systemImage: "plus.square.on.square")
+                }
                 if hasNonCoverSelection {
-                    Button("Mirror \(selectedCount) Layers") { onMirrorSelection() }
-                    Button("Snap \(selectedCount) Layers to Ring") { onSnapSelectionToRing() }
+                    Button { onMirrorSelection() } label: {
+                        Label("Mirror \(selectedCount) Layers", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right")
+                    }
+                    Button { onSnapSelectionToRing() } label: {
+                        Label("Snap \(selectedCount) Layers to Ring", systemImage: "scope")
+                    }
                 }
                 Divider()
-                Button(anySelectedVisible ? "Hide \(selectedCount) Layers" : "Show \(selectedCount) Layers") {
-                    onToggleSelectionVisibility()
+                Button { onToggleSelectionVisibility() } label: {
+                    Label(
+                        anySelectedVisible ? "Hide \(selectedCount) Layers" : "Show \(selectedCount) Layers",
+                        systemImage: anySelectedVisible ? "eye.slash" : "eye"
+                    )
                 }
-                Button("Bring Forward") { onBringSelectionForward() }.disabled(!canMoveSelectionForward)
-                Button("Send Backward") { onSendSelectionBackward() }.disabled(!canMoveSelectionBackward)
+                Button { onBringSelectionForward() } label: {
+                    Label("Bring Forward", systemImage: "arrow.up")
+                }
+                .disabled(!canMoveSelectionForward)
+                Button { onSendSelectionBackward() } label: {
+                    Label("Send Backward", systemImage: "arrow.down")
+                }
+                .disabled(!canMoveSelectionBackward)
                 Divider()
-                Button("Delete \(selectedCount) Layers", role: .destructive) { onDeleteSelection() }
+                Button(role: .destructive) { onDeleteSelection() } label: {
+                    DestructiveMenuLabel("Delete \(selectedCount) Layers")
+                }
             } else {
-                Button("Rename") { onBeginRename() }
-                Button("Duplicate") { onDuplicate() }
+                Button { onBeginRename() } label: {
+                    Label("Rename", systemImage: "pencil")
+                }
+                Button { onDuplicate() } label: {
+                    Label("Duplicate", systemImage: "plus.square.on.square")
+                }
                 if !isCover {
-                    Button("Mirror") { onMirror() }
-                    Button("Snap to Ring") { onSnapToRing() }
+                    Button { onMirror() } label: {
+                        Label("Mirror", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right")
+                    }
+                    Button { onSnapToRing() } label: {
+                        Label("Snap to Ring", systemImage: "scope")
+                    }
                 }
                 Divider()
-                Button(layer.isVisible ? "Hide" : "Show") { onToggleVisibility() }
-                Button("Bring Forward") { onBringForward() }.disabled(isTopmost)
-                Button("Send Backward") { onSendBackward() }.disabled(isBottommost)
+                Button { onToggleVisibility() } label: {
+                    Label(layer.isVisible ? "Hide" : "Show", systemImage: layer.isVisible ? "eye.slash" : "eye")
+                }
+                Button { onBringForward() } label: {
+                    Label("Bring Forward", systemImage: "arrow.up")
+                }
+                .disabled(isTopmost)
+                Button { onSendBackward() } label: {
+                    Label("Send Backward", systemImage: "arrow.down")
+                }
+                .disabled(isBottommost)
                 Divider()
-                Button("Delete", role: .destructive) { onDelete() }
+                Button(role: .destructive) { onDelete() } label: {
+                    DestructiveMenuLabel("Delete")
+                }
             }
         }
         .accessibilityElement(children: .combine)
@@ -522,6 +647,29 @@ private struct SidebarLayerRow: View {
 }
 
 // MARK: - Pinned Quick Add Tile & Footer Controls
+
+private struct SidebarHomeButton: View {
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "house")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(hovered ? .primary : .secondary)
+                .frame(width: 26, height: 26)
+                .background(
+                    hovered ? Theme.surfaceHover : .clear,
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help("Home · Saved Discs (⇧⌘H)")
+        .accessibilityLabel("Home")
+    }
+}
 
 private struct SidebarQuickTile: View {
     let title: String
@@ -668,5 +816,152 @@ private struct StarterLookRow: View {
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .help("\(template.label) — \(template.subtitle)")
+    }
+}
+
+// MARK: - Layer Drag-to-Reorder Insertion Line & Drop Delegates
+
+/// Crisp horizontal insertion bar shown between layer rows during drag-to-reorder.
+private struct LayerDropInsertionLine: View {
+    var body: some View {
+        HStack(spacing: 0) {
+            Circle()
+                .fill(Theme.accent)
+                .frame(width: 5, height: 5)
+            Rectangle()
+                .fill(Theme.accent)
+                .frame(height: 2)
+        }
+        .shadow(color: Theme.accent.opacity(0.45), radius: 3)
+        .allowsHitTesting(false)
+    }
+}
+
+private struct LayerRowDropDelegate: DropDelegate {
+    let rowIndex: Int
+    let rowHeight: CGFloat
+    let layers: [DiscLayer]
+    let selectedLayerIDs: Set<UUID>
+    @Binding var draggingLayerID: UUID?
+    @Binding var dropInsertionIndex: Int?
+    let onMove: (Int, Int) -> Void
+
+    private func targetIndex(for info: DropInfo) -> Int {
+        info.location.y < rowHeight * 0.5 ? rowIndex : rowIndex + 1
+    }
+
+    private func isNoOp(sourceIndex: Int, destination: Int) -> Bool {
+        guard layers.indices.contains(sourceIndex) else { return true }
+        let draggedID = layers[sourceIndex].id
+        let movingMulti = selectedLayerIDs.contains(draggedID) && selectedLayerIDs.count > 1
+        if movingMulti { return false }
+        return destination == sourceIndex || destination == sourceIndex + 1
+    }
+
+    func validateDrop(info: DropInfo) -> Bool {
+        draggingLayerID != nil
+    }
+
+    func dropEntered(info: DropInfo) {
+        updateIndicator(info: info)
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard draggingLayerID != nil else { return DropProposal(operation: .forbidden) }
+        updateIndicator(info: info)
+        return DropProposal(operation: .move)
+    }
+
+    func dropExited(info: DropInfo) {
+        if dropInsertionIndex == rowIndex || dropInsertionIndex == rowIndex + 1 {
+            dropInsertionIndex = nil
+        }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        defer {
+            draggingLayerID = nil
+            dropInsertionIndex = nil
+        }
+        guard let draggedID = draggingLayerID,
+              let sourceIndex = layers.firstIndex(where: { $0.id == draggedID }) else {
+            return false
+        }
+        let destination = dropInsertionIndex ?? targetIndex(for: info)
+        if !isNoOp(sourceIndex: sourceIndex, destination: destination) {
+            onMove(sourceIndex, destination)
+        }
+        return true
+    }
+
+    private func updateIndicator(info: DropInfo) {
+        guard let draggedID = draggingLayerID,
+              let sourceIndex = layers.firstIndex(where: { $0.id == draggedID }) else {
+            dropInsertionIndex = nil
+            return
+        }
+        let candidate = targetIndex(for: info)
+        dropInsertionIndex = isNoOp(sourceIndex: sourceIndex, destination: candidate) ? nil : candidate
+    }
+}
+
+private struct LayerListTailDropDelegate: DropDelegate {
+    let layers: [DiscLayer]
+    let selectedLayerIDs: Set<UUID>
+    @Binding var draggingLayerID: UUID?
+    @Binding var dropInsertionIndex: Int?
+    let onMove: (Int, Int) -> Void
+
+    private func isNoOp(sourceIndex: Int) -> Bool {
+        guard layers.indices.contains(sourceIndex) else { return true }
+        let draggedID = layers[sourceIndex].id
+        let movingMulti = selectedLayerIDs.contains(draggedID) && selectedLayerIDs.count > 1
+        if movingMulti { return false }
+        return sourceIndex == layers.count - 1
+    }
+
+    func validateDrop(info: DropInfo) -> Bool {
+        draggingLayerID != nil
+    }
+
+    func dropEntered(info: DropInfo) {
+        updateTailIndicator()
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard draggingLayerID != nil else { return DropProposal(operation: .forbidden) }
+        updateTailIndicator()
+        return DropProposal(operation: .move)
+    }
+
+    func dropExited(info: DropInfo) {
+        if dropInsertionIndex == layers.count {
+            dropInsertionIndex = nil
+        }
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        defer {
+            draggingLayerID = nil
+            dropInsertionIndex = nil
+        }
+        guard let draggedID = draggingLayerID,
+              let sourceIndex = layers.firstIndex(where: { $0.id == draggedID }) else {
+            return false
+        }
+        let destination = layers.count
+        if !isNoOp(sourceIndex: sourceIndex) {
+            onMove(sourceIndex, destination)
+        }
+        return true
+    }
+
+    private func updateTailIndicator() {
+        guard let draggedID = draggingLayerID,
+              let sourceIndex = layers.firstIndex(where: { $0.id == draggedID }) else {
+            dropInsertionIndex = nil
+            return
+        }
+        dropInsertionIndex = isNoOp(sourceIndex: sourceIndex) ? nil : layers.count
     }
 }

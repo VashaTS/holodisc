@@ -43,10 +43,10 @@ struct AgentProviderRow: View {
         return status.badgeText
     }
 
-    private var badgeTone: StatusPill.Tone {
-        if isConnected { return .ok }
-        if case .checking = status.state { return .neutral }
-        return .warn
+    private var statusDotColor: Color {
+        if isConnected { return Theme.ok }
+        if case .checking = status.state { return .secondary }
+        return Theme.warn
     }
 
     private var selectedModelBinding: Binding<String> {
@@ -57,62 +57,92 @@ struct AgentProviderRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(isConnected ? Theme.accent.opacity(0.14) : Theme.surfaceElevated)
                     Image(systemName: provider.symbol)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(isConnected ? Theme.accent : .secondary)
-                        .frame(width: 18)
+                }
+                .frame(width: 28, height: 28)
+
+                VStack(alignment: .leading, spacing: 1) {
                     Text(provider.displayName)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(.primary)
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(statusDotColor)
+                            .frame(width: 6, height: 6)
+                        Text(badgeText)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
 
                 Spacer(minLength: 8)
 
-                HStack(spacing: 8) {
-                    StatusPill(
-                        text: badgeText,
-                        symbol: isConnected ? "checkmark.circle.fill" : provider.symbol,
-                        tone: badgeTone
-                    )
+                if isConnected {
+                    HStack(spacing: 10) {
+                        Picker("Model", selection: selectedModelBinding) {
+                            ForEach(provider.modelChoices, id: \.id) { choice in
+                                Text(choice.label).tag(choice.id)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(width: 132)
+                        .help("Model for \(provider.displayName)")
 
-                    if isConnectedViaOAuthOnly {
-                        Button("Sign Out") {
-                            model.account.signOut()
+                        if showReviewToggle {
+                            HStack(spacing: 5) {
+                                Text("Review")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize()
+                                Toggle("Include \(provider.displayName) in Review", isOn: Binding(
+                                    get: { config.enabledForReview },
+                                    set: { model.subscriptions.setEnabledForReview($0, for: provider) }
+                                ))
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.mini)
+                            }
+                            .help("Include \(provider.displayName) in Multi-Agent Review")
+                        }
+
+                        if isConnectedViaOAuthOnly {
+                            Button("Sign Out") {
+                                model.account.signOut()
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                } else if case .checking = status.state {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    if provider == .codex, case .notInstalled = status.state {
+                        Button(model.account.busy ? "Waiting…" : "Sign In…") {
+                            model.account.signIn()
                         }
                         .controlSize(.small)
-                    } else if !isConnected {
-                        if provider == .codex, case .notInstalled = status.state {
-                            Button(model.account.busy ? "Waiting…" : "Sign In…") {
-                                model.account.signIn()
-                            }
-                            .controlSize(.small)
-                            .disabled(model.account.busy)
-                        } else if case .notInstalled = status.state {
-                            Button("Install…") {
-                                model.subscriptions.openInstallPage(for: provider)
-                            }
-                            .controlSize(.small)
-                        } else {
-                            Button("Sign In…") {
-                                model.subscriptions.launchSignIn(for: provider)
-                            }
-                            .controlSize(.small)
+                        .disabled(model.account.busy)
+                    } else if case .notInstalled = status.state {
+                        Button("Install…") {
+                            model.subscriptions.openInstallPage(for: provider)
                         }
-                    }
-
-                    Button {
-                        model.subscriptions.refresh(provider)
-                        if provider == .codex {
-                            Task { await model.account.refresh() }
+                        .controlSize(.small)
+                    } else {
+                        Button("Sign In…") {
+                            model.subscriptions.launchSignIn(for: provider)
                         }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
+                        .controlSize(.small)
                     }
-                    .controlSize(.small)
-                    .help("Re-check \(provider.displayName) status")
                 }
             }
 
@@ -123,29 +153,7 @@ struct AgentProviderRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if isConnected {
-                HStack(spacing: 12) {
-                    Picker("Model", selection: selectedModelBinding) {
-                        ForEach(provider.modelChoices, id: \.id) { choice in
-                            Text(choice.label).tag(choice.id)
-                        }
-                    }
-                    .labelsHidden()
-                    .controlSize(.small)
-                    .frame(maxWidth: 200)
-
-                    Spacer()
-
-                    if showReviewToggle {
-                        Toggle("Include in Review", isOn: Binding(
-                            get: { config.enabledForReview },
-                            set: { model.subscriptions.setEnabledForReview($0, for: provider) }
-                        ))
-                        .toggleStyle(.checkbox)
-                        .controlSize(.small)
-                    }
-                }
-            } else if showCustomPathDisclosure {
+            if !isConnected, showCustomPathDisclosure {
                 QuietDisclosure("Custom \(provider.executableName) CLI path") {
                     HStack(spacing: 6) {
                         TextField(
@@ -168,7 +176,6 @@ struct AgentProviderRow: View {
                 }
             }
         }
-        .padding(.vertical, 2)
     }
 }
 
@@ -190,99 +197,116 @@ struct AgentOnboardingSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 10) {
+            // Calm hero header
+            VStack(spacing: 12) {
                 if let iconImage = AppIconManager.shared.image(for: AppIconManager.shared.selected) {
                     Image(nsImage: iconImage)
                         .resizable()
                         .interpolation(.high)
                         .aspectRatio(contentMode: .fit)
-                        .frame(width: 64, height: 64)
+                        .frame(width: 72, height: 72)
+                        .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
                 } else {
                     ZStack {
                         Circle()
                             .fill(Theme.accent.opacity(0.14))
-                            .frame(width: 54, height: 54)
+                            .frame(width: 60, height: 60)
                         Image(systemName: "opticaldisc")
-                            .font(.system(size: 26, weight: .semibold))
+                            .font(.system(size: 28, weight: .semibold))
                             .foregroundStyle(Theme.accent)
                     }
                 }
 
-                Text("Connect Your Agents")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(.primary)
+                VStack(spacing: 6) {
+                    Text("Welcome to HoloDisc")
+                        .font(.system(size: 22, weight: .semibold))
+                        .tracking(-0.3)
+                        .foregroundStyle(.primary)
 
-                Text("Connect Antigravity, Codex, or Claude to design 3D holograms, curate mixtapes, and run multi-agent pre-burn reviews.")
-                    .font(.system(size: 12.5))
+                    Text("Connect an agent to design 3D holograms, curate mixtapes, and review discs before burning.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 368)
+                }
+            }
+            .padding(.top, 30)
+            .padding(.horizontal, 28)
+            .padding(.bottom, 22)
+
+            // Unified grouped agent card
+            VStack(spacing: 0) {
+                let providers = AgentSubscriptionProvider.allCases
+                ForEach(Array(providers.enumerated()), id: \.element.id) { idx, provider in
+                    AgentProviderRow(
+                        model: model,
+                        provider: provider,
+                        showReviewToggle: false,
+                        showCustomPathDisclosure: false
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 11)
+
+                    if idx < providers.count - 1 {
+                        Divider()
+                            .padding(.leading, 58)
+                            .opacity(0.6)
+                    }
+                }
+            }
+            .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Theme.hairline, lineWidth: 0.75)
+            )
+            .padding(.horizontal, 24)
+
+            if let notice = model.subscriptions.actionNotice {
+                Text(notice)
+                    .font(Theme.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 420)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 28)
+                    .padding(.top, 10)
             }
-            .padding(.top, 24)
-            .padding(.horizontal, 24)
-            .padding(.bottom, 18)
 
-            Divider()
+            Spacer(minLength: 16)
 
-            ScrollView {
-                VStack(spacing: 10) {
-                    ForEach(AgentSubscriptionProvider.allCases) { provider in
-                        AgentProviderRow(
-                            model: model,
-                            provider: provider,
-                            showReviewToggle: false,
-                            showCustomPathDisclosure: false
-                        )
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .studioGroupSurface(cornerRadius: 10)
+            // Quiet footer
+            HStack(spacing: 12) {
+                if connectedCount > 0 {
+                    Button("Settings…") {
+                        model.completeAgentOnboarding()
+                        dismiss()
+                        openSettings()
                     }
-
-                    if let notice = model.subscriptions.actionNotice {
-                        Text(notice)
-                            .font(Theme.caption)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 4)
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                } else {
+                    Button("Not Now") {
+                        model.completeAgentOnboarding()
+                        dismiss()
                     }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                }
 
-                    HStack {
-                        Button {
-                            model.subscriptions.refreshAll()
-                            Task { await model.account.refresh() }
-                        } label: {
-                            Label(model.subscriptions.refreshing ? "Checking…" : "Refresh Status", systemImage: "arrow.clockwise")
-                                .font(.system(size: 11.5, weight: .medium))
-                        }
-                        .controlSize(.small)
-                        .disabled(model.subscriptions.refreshing)
-
-                        Spacer()
-
-                        Button("API Keys & Drive Settings…") {
-                            model.completeAgentOnboarding()
-                            dismiss()
-                            openSettings()
-                        }
-                        .buttonStyle(.plain)
+                Button {
+                    model.subscriptions.refreshAll()
+                    Task { await model.account.refresh() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
                         .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(Theme.accent)
-                    }
-                    .padding(.top, 4)
-                    .padding(.horizontal, 2)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
                 }
-                .padding(20)
-            }
-
-            Divider()
-
-            HStack {
-                Button("Skip for Now") {
-                    model.completeAgentOnboarding()
-                    dismiss()
-                }
-                .controlSize(.regular)
+                .buttonStyle(.plain)
+                .disabled(model.subscriptions.refreshing)
+                .help("Refresh agent status")
 
                 Spacer()
 
@@ -290,18 +314,20 @@ struct AgentOnboardingSheet: View {
                     model.completeAgentOnboarding()
                     dismiss()
                 } label: {
-                    Text(connectedCount > 0 ? "Continue (\(connectedCount) Connected)" : "Start Creating")
-                        .frame(minWidth: 132)
+                    Text(connectedCount > 0 ? "Continue" : "Get Started")
+                        .font(.system(size: 13, weight: .semibold))
+                        .padding(.horizontal, 14)
+                        .frame(minWidth: 112, minHeight: 28)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Theme.accent)
                 .controlSize(.regular)
                 .keyboardShortcut(.defaultAction)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 14)
+            .padding(.horizontal, 24)
+            .padding(.bottom, 22)
         }
-        .frame(width: 520, height: 470)
+        .frame(width: 492, height: 452)
         .onAppear {
             model.subscriptions.refreshAll()
             Task { await model.account.refresh() }

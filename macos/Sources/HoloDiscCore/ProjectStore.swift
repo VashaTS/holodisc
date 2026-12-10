@@ -715,6 +715,101 @@ public struct SavedAssetStore: Sendable {
     }
 }
 
+// MARK: - Saved project listing (fast metadata-only scan for Home menu)
+
+/// Lightweight summary of a `.holodisc` project package read strictly from `project.json`
+/// without decoding mesh or bitmap assets.
+public struct SavedProjectSummary: Sendable, Hashable, Identifiable {
+    public var id: String
+    public var url: URL
+    public var title: String
+    public var fileName: String
+    public var savedAt: Date
+    public var layerCount: Int
+    public var renderStyle: HologramRenderStyle
+    public var isAutosave: Bool
+
+    public init(id: String, url: URL, title: String, fileName: String,
+                savedAt: Date, layerCount: Int, renderStyle: HologramRenderStyle, isAutosave: Bool) {
+        self.id = id
+        self.url = url
+        self.title = title
+        self.fileName = fileName
+        self.savedAt = savedAt
+        self.layerCount = layerCount
+        self.renderStyle = renderStyle
+        self.isAutosave = isAutosave
+    }
+}
+
+private struct ProjectHeaderPeek: Decodable {
+    var title: String?
+    var savedAt: Date?
+    var renderStyle: HologramRenderStyle?
+    var layers: [EmptyLayerStub]?
+
+    struct EmptyLayerStub: Decodable {}
+}
+
+extension ProjectStore {
+    /// Lists all discoverable `.holodisc` packages from Open Recent, `Projects/`, and `Projects/Archive/`,
+    /// deduplicated by standardized path and sorted newest first. Reads only `project.json`.
+    public func savedProjects() -> [SavedProjectSummary] {
+        var seen: Set<String> = []
+        var candidates: [URL] = []
+
+        func collect(_ url: URL) {
+            guard Self.isProjectPackage(url) else { return }
+            let std = Self.standardizedPath(url)
+            guard !seen.contains(std), FileManager.default.fileExists(atPath: url.path) else { return }
+            seen.insert(std)
+            candidates.append(url)
+        }
+
+        for url in recentProjects() { collect(url) }
+        for dir in [projectsDirectory, archiveDirectory] {
+            let items = (try? FileManager.default.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            )) ?? []
+            for url in items { collect(url) }
+        }
+
+        let autosaveStd = Self.standardizedPath(autosaveURL)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+
+        let summaries: [SavedProjectSummary] = candidates.compactMap { url in
+            let jsonURL = url.appending(path: Self.projectFileName)
+            guard let data = try? Data(contentsOf: jsonURL, options: .mappedIfSafe),
+                  let peek = try? decoder.decode(ProjectHeaderPeek.self, from: data) else { return nil }
+            let fileMod = (try? jsonURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+                ?? (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+                ?? .distantPast
+            let fileName = url.deletingPathExtension().lastPathComponent
+            let rawTitle = (peek.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let std = Self.standardizedPath(url)
+            let isAutosave = (std == autosaveStd)
+            let displayTitle = rawTitle.isEmpty ? (isAutosave ? "Untitled Disc" : fileName) : rawTitle
+            return SavedProjectSummary(
+                id: std,
+                url: url,
+                title: displayTitle,
+                fileName: fileName,
+                savedAt: peek.savedAt ?? fileMod,
+                layerCount: peek.layers?.count ?? 0,
+                renderStyle: peek.renderStyle ?? .stereoParallax3D,
+                isAutosave: isAutosave
+            )
+        }
+
+        return summaries.sorted { a, b in
+            a.savedAt != b.savedAt ? a.savedAt > b.savedAt : a.title.localizedCaseInsensitiveCompare(b.title) == .orderedAscending
+        }
+    }
+}
+
 // MARK: - project.json
 
 /// `project.json`: the whole project except mesh and raster data, which it references under `assets/`.
@@ -837,6 +932,7 @@ private struct LayerRecord: Codable {
     var stereoViewMask: UInt8?
     var repeatCount: Int
     var symmetryMode: SymmetryMode
+    var symmetrySpacing: Double?
     var fillMode: LayerFillMode
     var coverZoom: Double
     /// `model3D`: reference to an `HDM1` file.
@@ -868,6 +964,7 @@ private struct LayerRecord: Codable {
         stereoViewMask = layer.stereoViewMask == 0xFF ? nil : layer.stereoViewMask
         repeatCount = layer.repeatCount
         symmetryMode = layer.symmetryMode
+        symmetrySpacing = abs(layer.symmetrySpacing - 1.0) < 1e-6 ? nil : layer.symmetrySpacing
         fillMode = layer.fillMode
         coverZoom = layer.coverZoom
         let owner = "Layer “\(layer.name)”"
@@ -907,6 +1004,7 @@ private struct LayerRecord: Codable {
         stereoViewMask = try c.decodeIfPresent(UInt8.self, forKey: .stereoViewMask)
         repeatCount = try c.decode(Int.self, forKey: .repeatCount)
         symmetryMode = try c.decode(SymmetryMode.self, forKey: .symmetryMode)
+        symmetrySpacing = try c.decodeIfPresent(Double.self, forKey: .symmetrySpacing)
         fillMode = try c.named(.fillMode, default: .ring)
         coverZoom = try c.decodeIfPresent(Double.self, forKey: .coverZoom) ?? 1.0
         mesh = try c.decodeIfPresent(String.self, forKey: .mesh)
@@ -940,6 +1038,7 @@ private struct LayerRecord: Codable {
                               carrierPeriodUm: carrierPeriodUm, spectralTint: spectralTint ?? .neutral,
                               stereoViewMask: stereoViewMask ?? 0xFF,
                               repeatCount: repeatCount, symmetryMode: symmetryMode,
+                              symmetrySpacing: symmetrySpacing ?? 1.0,
                               fillMode: fillMode, coverZoom: coverZoom)
         if DiscLayer.repeatRange.contains(repeatCount),
            layer.repeatCount != repeatCount || layer.symmetryMode != symmetryMode {

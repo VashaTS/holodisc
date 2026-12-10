@@ -32,9 +32,9 @@ enum CameraAxisLock: String, CaseIterable, Identifiable {
 
     var tooltip: String {
         switch self {
-        case .free: "Camera Axis: Free Orbit"
-        case .horizontalOnly: "Camera Locked: Horizontal Only (Spin)"
-        case .verticalOnly: "Camera Locked: Vertical Only (Tilt)"
+        case .free: "Camera Axis"
+        case .horizontalOnly: "Horizontal Only"
+        case .verticalOnly: "Vertical Only"
         case .locked: "Camera Locked"
         }
     }
@@ -141,6 +141,10 @@ final class StudioModel {
     private(set) var hasUnsavedChanges = false
     /// Open Recent, newest first.
     private(set) var recentProjects: [URL] = []
+    /// Saved `.holodisc` projects shown in the Home menu, newest first.
+    private(set) var savedProjects: [SavedProjectSummary] = []
+    /// Whether the minimal starting Home menu is currently shown.
+    var showHome = true
 
     /// Owns the save rules: one write at a time, the autosave slot, the
     /// archive. The properties above mirror it for the views.
@@ -177,7 +181,12 @@ final class StudioModel {
     /// Live snap result while a layer is dragged on the disc.
     var activeSnap: PolarSnapResult?
     private(set) var field: HologramField = .blank()
-    private(set) var preview: TriangleMesh = .empty
+    /// Per-layer placed 3-D overlay meshes with cache identities for zero-copy GPU uploads.
+    private(set) var placedPreviewLayers: [MultiviewProjector.PlacedLayerMesh] = []
+    /// Merged 3-D preview geometry computed lazily for thumbnails / snapshot QA (never on the hot drag path).
+    var preview: TriangleMesh {
+        TriangleMesh.merged(placedPreviewLayers.map(\.mesh))
+    }
     /// Overlay geometry per animation frame (empty for static 3-D).
     private(set) var framePreviews: [TriangleMesh] = []
     /// Bumped when the 3-D overlay geometry changes (cheap mesh re-upload).
@@ -229,7 +238,9 @@ final class StudioModel {
     var columnVisibility: NavigationSplitViewVisibility = .all
     var exportProgress: Double?
     var inspectorTab: InspectorPanelTab = .inspector
+    var settingsCategory: SettingsCategory = .agents
     var focusAgentInputToken = 0
+    var focusCurvedTextToken = 0
     @ObservationIgnored private var statusClearTask: Task<Void, Never>?
 
     let meshy = MeshyStudio()
@@ -243,7 +254,12 @@ final class StudioModel {
     private(set) var history = StudioHistory<DiscProject>()
     private var applyingHistory = false
     private var lastChange = Date.distantPast
-    private var recomputeTask: Task<Void, Never>?
+    @ObservationIgnored private var previewPumpTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingPreviewSnapshot: DiscProject?
+    @ObservationIgnored private var draftFieldPumpTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingDraftInput: (snapshot: DiscProject, placed: [TriangleMesh])?
+    @ObservationIgnored private var refineFieldTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingInteractiveSave = false
 
     /// `store` and `defaults` are injectable so a harness can run against a
     /// scratch folder; `restoresSession: false` starts from the starter disc.
@@ -255,6 +271,12 @@ final class StudioModel {
         if restoresSession { restoreSession() }
         applyLaunchArgumentsIfPresent()
         recentProjects = store.recentProjects()
+        savedProjects = store.savedProjects()
+        // If launched directly with a file or explicit demo/calibration CLI flag, skip Home.
+        let launchArgs = CommandLine.arguments
+        if launchArgs.contains("--demo") || launchArgs.contains("--calibration") {
+            showHome = false
+        }
         render.cameraPitchDeg = 64
         render.cameraDistanceMm = 248
         selection = project.layers.last?.id
@@ -487,6 +509,61 @@ final class StudioModel {
         }
     }
 
+    /// Refresh the Home menu's saved project list off the main thread.
+    func refreshSavedProjects() {
+        let store = session.store
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let list = store.savedProjects()
+            await MainActor.run {
+                self?.savedProjects = list
+            }
+        }
+    }
+
+    /// Flush current edits and return to the starting Home menu.
+    func returnToHome() {
+        guard documentActionsAllowed() else { return }
+        _ = saveNowSync()
+        savedProjects = session.store.savedProjects()
+        if let activeURL = currentDocumentURL ?? (FileManager.default.fileExists(atPath: session.store.autosaveURL.path) ? session.store.autosaveURL : nil),
+           let savedEntry = savedProjects.first(where: { $0.url.standardizedFileURL == activeURL.standardizedFileURL }),
+           !field.brightness.isEmpty {
+            ProjectThumbnailStore.shared.storeLiveThumbnail(
+                field: field,
+                preview: preview,
+                project: project,
+                url: savedEntry.url,
+                savedAt: savedEntry.savedAt
+            )
+        }
+        showHome = true
+    }
+
+    /// Open a saved project entry from the Home menu (resumes instantly if already loaded).
+    func openSavedProject(_ entry: SavedProjectSummary) {
+        if entry.isAutosave && currentDocumentURL == nil {
+            showHome = false
+            return
+        }
+        if session.isOpen(entry.url) {
+            showHome = false
+            return
+        }
+        openProject(at: entry.url)
+    }
+
+    /// Remove a saved project entry from the Home menu (moves managed app-support copies to Trash;
+    /// removes external files from Open Recent without deleting the user's file).
+    func removeSavedProjectFromHome(_ entry: SavedProjectSummary) {
+        let store = session.store
+        recentProjects = store.removeRecent(entry.url)
+        let managedPrefix = store.projectsDirectory.standardizedFileURL.path
+        if entry.url.standardizedFileURL.path.hasPrefix(managedPrefix), !session.isOpen(entry.url) {
+            try? FileManager.default.trashItem(at: entry.url, resultingItemURL: nil)
+        }
+        savedProjects = store.savedProjects()
+    }
+
     /// File › New Project: archive unnamed work, then start from the starter disc.
     func newProject() {
         guard documentActionsAllowed(), let departure = leaveCurrentDocument() else { return }
@@ -497,6 +574,7 @@ final class StudioModel {
         session.adoptNew()
         show(fresh)
         mode = .design
+        showHome = false
         status = "New project" + departure.note
     }
 
@@ -527,6 +605,7 @@ final class StudioModel {
             return
         }
         guard !session.isOpen(url) else {
+            showHome = false
             status = "\(documentName) is already open"
             afterOpen?()
             return
@@ -548,6 +627,8 @@ final class StudioModel {
                 session.adopt(document, from: url)
                 show(document.project)
                 mode = .design
+                showHome = false
+                savedProjects = session.store.savedProjects()
                 status = "Opened \(documentName)" + departure.note
                 afterOpen?()
             } catch {
@@ -624,34 +705,73 @@ final class StudioModel {
 
     // MARK: Recompute
 
-    /// Three-tier refresh so edits feel instant:
-    /// 1. the 3-D overlay mesh updates synchronously (60 fps drags / sliders),
-    /// 2. a coarse field draft lands ~30 ms after the last change,
-    /// 3. the full-resolution field + animation frames refine at ~200 ms.
+    /// Three-tier non-starving refresh so moving and rearranging objects stays at 60 fps:
+    /// 1. the 3-D overlay updates synchronously (<0.05 ms) on 100% cache hits (layer reorder / visibility),
+    ///    or via a non-starving coalesced pump that never cancels an in-flight moved layer,
+    /// 2. the coarse interactive hologram field runs on its own non-starving coalesced pump reusing
+    ///    the placed meshes directly,
+    /// 3. the full-resolution field + animation frames refine after edits settle (~120 ms).
     func scheduleRecompute(debounce: Bool = true) {
-        recomputeTask?.cancel()
         let snapshot = project
         if snapshot.renderStyle == .stereoParallax3D && snapshot.animation.mode == .static3D {
             stereoEyeAngles = snapshot.stereoEyePreviewTiltDeg()
         }
         isComputing = true
-        let placed = MultiviewProjector.placedMeshes(snapshot)
-        preview = TriangleMesh.merged(placed)
-        meshVersion &+= 1
-        recomputeTask = Task { [weak self] in
-            if debounce { try? await Task.sleep(for: .milliseconds(30)) }
-            guard !Task.isCancelled else { return }
-            let (draft, draftOuter) = await Task.detached(priority: .userInitiated) {
-                let d = AnimationComposer.compose(snapshot, placed: placed, options: .interactive)
-                return (d, d.activeOuterRadiusMm())
-            }.value
+
+        // Fast path: 100% cache hit (e.g. rearranging layers, toggling visibility) updates
+        // the 3-D overlay immediately on the current frame with zero Task hop.
+        if let cached = MultiviewProjector.cachedPlacedLayerMeshes(snapshot), previewPumpTask == nil {
+            placedPreviewLayers = cached
+            meshVersion &+= 1
+            let placed = cached.map(\.mesh)
+            enqueueFieldUpdates(snapshot: snapshot, placed: placed, debounce: debounce)
+            return
+        }
+
+        // Non-starving coalesced 3-D preview pump: never cancel an in-flight mesh build during
+        // continuous drags or slider scrubs — always finish and immediately pick up the latest snapshot.
+        pendingPreviewSnapshot = snapshot
+        if previewPumpTask == nil {
+            previewPumpTask = Task { [weak self] in
+                guard let self else { return }
+                while let snap = self.pendingPreviewSnapshot {
+                    self.pendingPreviewSnapshot = nil
+                    let placedLayers = await Task.detached(priority: .high) {
+                        MultiviewProjector.placedLayerMeshes(snap)
+                    }.value
+                    self.placedPreviewLayers = placedLayers
+                    self.meshVersion &+= 1
+                    self.enqueueFieldUpdates(snapshot: snap, placed: placedLayers.map(\.mesh), debounce: debounce)
+                }
+                self.previewPumpTask = nil
+            }
+        }
+    }
+
+    private func enqueueFieldUpdates(snapshot: DiscProject, placed: [TriangleMesh], debounce: Bool) {
+        pendingDraftInput = (snapshot, placed)
+        if draftFieldPumpTask == nil {
+            draftFieldPumpTask = Task { [weak self] in
+                guard let self else { return }
+                while let input = self.pendingDraftInput {
+                    self.pendingDraftInput = nil
+                    let (draft, draftOuter) = await Task.detached(priority: .userInitiated) {
+                        let d = AnimationComposer.compose(input.snapshot, placed: input.placed, options: .interactive)
+                        return (d, d.activeOuterRadiusMm())
+                    }.value
+                    self.field = draft
+                    self.cachedActiveOuterRadiusMm = draftOuter
+                    self.isFieldDraft = true
+                    self.fieldVersion &+= 1
+                }
+                self.draftFieldPumpTask = nil
+            }
+        }
+
+        refineFieldTask?.cancel()
+        refineFieldTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(debounce ? 140 : 90))
             guard !Task.isCancelled, let self else { return }
-            self.field = draft
-            self.cachedActiveOuterRadiusMm = draftOuter
-            self.isFieldDraft = true
-            self.fieldVersion &+= 1
-            if debounce { try? await Task.sleep(for: .milliseconds(170)) }
-            guard !Task.isCancelled else { return }
             let result = await Task.detached(priority: .userInitiated) { () -> (HologramField, [TriangleMesh], Double?) in
                 let field = AnimationComposer.compose(snapshot, placed: placed, options: MultiviewProjector.Options())
                 let frames = snapshot.animation.mode == .static3D ? []
@@ -738,13 +858,25 @@ final class StudioModel {
 
     var selectedLayer: DiscLayer? { project.layers.first { $0.id == selection } }
 
+    /// Fast O(1) comparison for layer edits so Inspector sliders never compare megabytes of vertices.
+    private static func layerQuickEquals(_ a: DiscLayer, _ b: DiscLayer) -> Bool {
+        a.id == b.id
+            && a.name == b.name
+            && a.isVisible == b.isVisible
+            && a.carrierPeriodUm.bitPattern == b.carrierPeriodUm.bitPattern
+            && a.spectralTint == b.spectralTint
+            && a.stereoViewMask == b.stereoViewMask
+            && MultiviewProjector.PlacedMeshIdentity(a) == MultiviewProjector.PlacedMeshIdentity(b)
+    }
+
     func binding(for id: UUID) -> Binding<DiscLayer>? {
         guard project.layers.contains(where: { $0.id == id }) else { return nil }
         return Binding(
             get: { [weak self] in self?.project.layers.first { $0.id == id } ?? DiscLayer(name: "", content: .model3D(.empty)) },
             set: { [weak self] new in
                 guard let self, let i = self.project.layers.firstIndex(where: { $0.id == id }) else { return }
-                self.project.layers[i] = new
+                guard !Self.layerQuickEquals(self.project.layers[i], new) else { return }
+                self.mutateProject(debounce: true) { $0.layers[i] = new }
             }
         )
     }
@@ -765,6 +897,9 @@ final class StudioModel {
                       content: .curvedText3D(CurvedTextSpec(text: bottom ? "SIDE A" : project.title,
                                                             fontSizeMm: 5, flipForBottomArc: bottom)),
                       radiusMm: bottom ? 48 : 50, angleDeg: bottom ? 270 : 90, scale: 1, curveAroundDisc: true))
+        if !showInspector { showInspector = true }
+        inspectorTab = .inspector
+        focusCurvedTextToken &+= 1
     }
 
     func addShape(_ shape: ParametricShape) {
@@ -984,7 +1119,7 @@ final class StudioModel {
         }
         guard !createdIDs.isEmpty else { return }
         checkpoint()
-        project.layers = nextLayers
+        mutateProject(debounce: false) { $0.layers = nextLayers }
         layerSelection.set(Set(createdIDs), orderedIDs: displayLayers.map(\.id))
     }
 
@@ -995,7 +1130,7 @@ final class StudioModel {
         copy.id = UUID()
         copy.name += " Copy"
         copy.angleDeg = DiscLayer.normalizedAngle(copy.angleDeg + 30)
-        project.layers.insert(copy, at: i + 1)
+        mutateProject(debounce: false) { $0.layers.insert(copy, at: i + 1) }
         selection = copy.id
     }
 
@@ -1012,13 +1147,13 @@ final class StudioModel {
         }
         guard changed else { return }
         checkpoint()
-        project.layers = next
+        mutateProject(debounce: false) { $0.layers = next }
     }
 
     func mirrorLayer(_ id: UUID) {
         guard let i = project.layers.firstIndex(where: { $0.id == id }) else { return }
         checkpoint()
-        project.layers[i] = project.layers[i].mirrored()
+        mutateProject(debounce: false) { $0.layers[i] = $0.layers[i].mirrored() }
     }
 
     func snapSelectionToRing() {
@@ -1036,15 +1171,17 @@ final class StudioModel {
         }
         guard changed else { return }
         checkpoint()
-        project.layers = next
+        mutateProject(debounce: false) { $0.layers = next }
     }
 
     func snapLayerToRing(_ id: UUID) {
         guard let i = project.layers.firstIndex(where: { $0.id == id }) else { return }
         checkpoint()
-        project.layers[i].radiusMm = PolarSnap.nearestRing(project.layers[i].radiusMm)
-        project.layers[i].angleDeg = PolarSnap.snap(radiusMm: project.layers[i].radiusMm,
-                                                    angleDeg: project.layers[i].angleDeg, enabled: true).angleDeg
+        mutateProject(debounce: false) {
+            $0.layers[i].radiusMm = PolarSnap.nearestRing($0.layers[i].radiusMm)
+            $0.layers[i].angleDeg = PolarSnap.snap(radiusMm: $0.layers[i].radiusMm,
+                                                   angleDeg: $0.layers[i].angleDeg, enabled: true).angleDeg
+        }
     }
 
     func toggleSelectionVisibility() {
@@ -1058,7 +1195,7 @@ final class StudioModel {
             next[i].isVisible = targetVisible
         }
         checkpoint()
-        project.layers = next
+        mutateProject(debounce: false) { $0.layers = next }
     }
 
     func canMoveSelection(by delta: Int) -> Bool {
@@ -1069,7 +1206,7 @@ final class StudioModel {
         var next = project.layers
         guard HoloDiscCore.moveLayers(selectedLayerIDs, in: &next, by: delta) else { return }
         checkpoint()
-        project.layers = next
+        mutateProject(debounce: false) { $0.layers = next }
     }
 
     func setSpectralTintForSelection(_ tint: LayerSpectralTint) {
@@ -1106,9 +1243,9 @@ final class StudioModel {
         )
         displayOrder.move(fromOffsets: effectiveOffsets, toOffset: destination)
         let reordered = Array(displayOrder.reversed())
-        guard reordered != project.layers else { return }
+        guard reordered.map(\.id) != project.layers.map(\.id) else { return }
         checkpoint()
-        project.layers = reordered
+        mutateProject(debounce: false) { $0.layers = reordered }
     }
 
     private static let onboardingCompletedKey = "HoloDisc.completedAgentOnboarding.v1"
@@ -1164,14 +1301,16 @@ final class StudioModel {
         let j = i + delta
         guard project.layers.indices.contains(j) else { return }
         checkpoint()
-        project.layers.swapAt(i, j)
+        mutateProject(debounce: false) { $0.layers.swapAt(i, j) }
     }
 
     func delete(_ id: UUID) {
         let wasSelected = layerSelection.contains(id)
         checkpoint()
-        project.layers.removeAll { $0.id == id }
-        if project.animation.flipbook?.layerID == id { project.animation.flipbook = nil }
+        mutateProject(debounce: false) {
+            $0.layers.removeAll { $0.id == id }
+            if $0.animation.flipbook?.layerID == id { $0.animation.flipbook = nil }
+        }
         layerSelection.reconcile(validOrderedIDs: project.layers.map(\.id), fallbackToLast: wasSelected)
     }
 
@@ -1179,49 +1318,70 @@ final class StudioModel {
         let ids = selectedLayerIDs
         guard !ids.isEmpty else { return }
         checkpoint()
-        var next = project
-        next.layers.removeAll { ids.contains($0.id) }
-        if let flipID = next.animation.flipbook?.layerID, ids.contains(flipID) {
-            next.animation.flipbook = nil
+        mutateProject(debounce: false) {
+            $0.layers.removeAll { ids.contains($0.id) }
+            if let flipID = $0.animation.flipbook?.layerID, ids.contains(flipID) {
+                $0.animation.flipbook = nil
+            }
         }
-        project = next
         layerSelection.reconcile(validOrderedIDs: project.layers.map(\.id), fallbackToLast: true)
     }
 
+    /// Mutates `project` without running deep mesh equality on the main thread
+    /// or firing a duplicate `didSet` recompute.
+    private func mutateProject(debounce: Bool, deferAutosave: Bool = false, _ edit: (inout DiscProject) -> Void) {
+        var next = project
+        edit(&next)
+        let previousAdopting = adoptingDocument
+        suppressNextEqualityCheck = true
+        suppressNextRecompute = true
+        if deferAutosave {
+            if !previousAdopting { recordHistory(project) }
+            adoptingDocument = true
+            pendingInteractiveSave = true
+        }
+        project = next
+        adoptingDocument = previousAdopting
+        suppressNextEqualityCheck = false
+        suppressNextRecompute = false
+        scheduleRecompute(debounce: debounce)
+    }
+
     func setTextArc(_ id: UUID, _ arc: TextArcPlacement) {
-        guard let i = project.layers.firstIndex(where: { $0.id == id }) else { return }
+        guard let i = project.layers.firstIndex(where: { $0.id == id }),
+              project.layers[i].textArc != arc else { return }
         checkpoint()
-        project.layers[i].setTextArc(arc)
-        scheduleRecompute(debounce: false)
+        mutateProject(debounce: false) { $0.layers[i].setTextArc(arc) }
     }
 
     func setSymmetryMode(_ id: UUID, _ mode: SymmetryMode) {
-        guard let i = project.layers.firstIndex(where: { $0.id == id }) else { return }
+        guard let i = project.layers.firstIndex(where: { $0.id == id }),
+              project.layers[i].symmetryMode != mode else { return }
         checkpoint()
-        project.layers[i].setSymmetryMode(mode, nudgeOffAxis: true)
-        scheduleRecompute(debounce: false)
+        mutateProject(debounce: false) { $0.layers[i].setSymmetryMode(mode, nudgeOffAxis: true) }
     }
 
     func setSymmetryCount(_ id: UUID, _ count: Int) {
         guard let i = project.layers.firstIndex(where: { $0.id == id }) else { return }
-        checkpoint()
         let range = project.layers[i].symmetryMode.countRange
-        project.layers[i].repeatCount = min(range.upperBound, max(range.lowerBound, count))
-        scheduleRecompute(debounce: false)
+        let clamped = min(range.upperBound, max(range.lowerBound, count))
+        guard clamped != project.layers[i].repeatCount else { return }
+        checkpoint()
+        mutateProject(debounce: false) { $0.layers[i].repeatCount = clamped }
     }
 
     func setFillMode(_ id: UUID, _ mode: LayerFillMode) {
         guard let i = project.layers.firstIndex(where: { $0.id == id }),
-              project.layers[i].kind != .curvedText3D else { return }
+              project.layers[i].kind != .curvedText3D,
+              project.layers[i].fillMode != mode else { return }
         checkpoint()
-        project.layers[i].fillMode = mode
-        scheduleRecompute(debounce: false)
+        mutateProject(debounce: false) { $0.layers[i].fillMode = mode }
     }
 
     func toggleVisibility(_ id: UUID) {
         guard let i = project.layers.firstIndex(where: { $0.id == id }) else { return }
         checkpoint()
-        project.layers[i].isVisible.toggle()
+        mutateProject(debounce: false) { $0.layers[i].isVisible.toggle() }
     }
 
     // MARK: On-disc manipulation
@@ -1278,7 +1438,8 @@ final class StudioModel {
                 if rot <= -180 { rot += 360 }
             }
             activeSnap = nil
-            project.layers[i].rotationDeg = rot
+            guard project.layers[i].rotationDeg.bitPattern != rot.bitPattern else { return }
+            mutateProject(debounce: true, deferAutosave: true) { $0.layers[i].rotationDeg = rot }
             return
         }
         let isText = project.layers[i].kind == .curvedText3D
@@ -1287,13 +1448,21 @@ final class StudioModel {
                                      angleDeg: rawAngle, enabled: snapEnabled,
                                      radiusRange: isText ? 26...56 : 20...58)
         activeSnap = snapped
-        project.layers[i].radiusMm = snapped.radiusMm
-        project.layers[i].angleDeg = snapped.angleDeg
+        guard project.layers[i].radiusMm.bitPattern != snapped.radiusMm.bitPattern
+                || project.layers[i].angleDeg.bitPattern != snapped.angleDeg.bitPattern else { return }
+        mutateProject(debounce: true, deferAutosave: true) {
+            $0.layers[i].radiusMm = snapped.radiusMm
+            $0.layers[i].angleDeg = snapped.angleDeg
+        }
     }
 
     func endDiscDrag() {
         dragGrab = nil
         activeSnap = nil
+        if pendingInteractiveSave {
+            pendingInteractiveSave = false
+            projectDidChange()
+        }
     }
 
     func clickEmptyDisc() {

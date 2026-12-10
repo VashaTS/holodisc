@@ -117,6 +117,7 @@ struct SavedAssetsList: View {
             title: asset.name,
             detail: detail.joined(separator: " · "),
             thumbnail: nil,
+            meshAsset: asset,
             symbol: "cube.transparent",
             reveal: asset.url,
             last: asset.id == meshes.last?.id,
@@ -130,11 +131,12 @@ struct SavedAssetsList: View {
         date.formatted(date: .abbreviated, time: .omitted)
     }
 
-    private func row(id: String, title: String, detail: String, thumbnail: URL?, symbol: String, reveal: URL,
-                     last: Bool, adjust: (() -> Void)?, add: @escaping @MainActor () async -> String?) -> some View {
+    private func row(id: String, title: String, detail: String, thumbnail: URL?, meshAsset: SavedMeshAsset? = nil,
+                     symbol: String, reveal: URL, last: Bool, adjust: (() -> Void)?,
+                     add: @escaping @MainActor () async -> String?) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                SavedThumbnail(url: thumbnail, symbol: symbol)
+                SavedThumbnail(url: thumbnail, meshAsset: meshAsset, symbol: symbol)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(Theme.labelMedium)
@@ -171,7 +173,7 @@ struct SavedAssetsList: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            if !last { Divider().padding(.leading, 66) }
+            if !last { Divider().padding(.leading, 74) }
         }
         .contextMenu {
             Button("Add to Disc") { run(id: id, add) }
@@ -222,28 +224,57 @@ struct SavedAssetsList: View {
 
 private struct SavedThumbnail: View {
     let url: URL?
+    var meshAsset: SavedMeshAsset? = nil
     let symbol: String
     @State private var image: NSImage?
 
+    private var meshThumbnail: NSImage? {
+        guard let meshAsset else { return nil }
+        return SavedMeshThumbnailStore.shared.thumbnail(for: meshAsset)
+    }
+
+    private var isMeshLoading: Bool {
+        guard let meshAsset else { return false }
+        return SavedMeshThumbnailStore.shared.isLoading(meshAsset)
+    }
+
     var body: some View {
+        let resolved = image ?? meshThumbnail
         ZStack {
-            RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.surfaceElevated)
-            if let image {
-                Image(nsImage: image).resizable().scaledToFill()
+            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surfaceElevated)
+            if let resolved {
+                if meshAsset != nil {
+                    Image(nsImage: resolved)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .padding(3)
+                        .transition(.opacity)
+                } else {
+                    Image(nsImage: resolved)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFill()
+                }
+            } else if isMeshLoading {
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.75)
             } else {
                 Image(systemName: symbol)
-                    .font(.system(size: 17, weight: .light))
+                    .font(.system(size: 18, weight: .light))
                     .foregroundStyle(.secondary)
             }
         }
-        .frame(width: 44, height: 44)
-        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Theme.hairlineSubtle, lineWidth: 0.75))
+        .frame(width: 52, height: 52)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairlineSubtle, lineWidth: 0.75))
+        .animation(.easeOut(duration: 0.16), value: resolved != nil)
         .accessibilityHidden(true)
         .task(id: url) {
             guard let url else { return }
             let decoded = await Task.detached(priority: .utility) {
-                DepthImageIO.cgImage(contentsOf: url, maxDimension: 132)
+                DepthImageIO.cgImage(contentsOf: url, maxDimension: 160)
             }.value
             if let decoded {
                 image = NSImage(cgImage: decoded, size: NSSize(width: decoded.width, height: decoded.height))

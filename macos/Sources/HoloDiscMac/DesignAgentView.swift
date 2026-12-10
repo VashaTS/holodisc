@@ -88,10 +88,13 @@ final class DesignAgentStudio {
     var preferredBackend: DiscDesignBackend = .auto
     /// When true and the disc has layers, renders optical multi-angle & anaglyph/depth PNGs
     /// and passes them to the Designer agent so it sees the live hologram before editing.
-    var attachVisualAnalysis = true
+    /// Defaults to false so quick layout/text edits skip extra image-rendering & vision tool round trips.
+    var attachVisualAnalysis = false
     private(set) var entries: [Entry] = []
     private(set) var history: [DiscDesignMessage] = []
     private(set) var busy = false
+    private(set) var busyStage = "Designing…"
+    private(set) var busyStartedAt: Date?
     private(set) var streamedCharacters = 0
     private(set) var geminiSource: GeminiCredentialSource = GeminiCredentialStore.shared.cachedSource
     var keyError: String?
@@ -173,6 +176,12 @@ final class DesignAgentStudio {
 
         entries.append(Entry(role: .user, text: raw))
         busy = true
+        busyStartedAt = Date()
+        let backendLabel = activeBackendLabel(account: model.account, subscriptions: model.subscriptions)
+            .split(separator: "·").first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? "AI"
+        busyStage = (attachVisualAnalysis && !model.project.layers.isEmpty)
+            ? "Rendering disc preview…"
+            : "Thinking with \(backendLabel)…"
         streamedCharacters = 0
 
         let projectCopy = model.project
@@ -190,6 +199,8 @@ final class DesignAgentStudio {
         planTask = Task {
             defer {
                 busy = false
+                busyStartedAt = nil
+                busyStage = "Designing…"
                 streamedCharacters = 0
                 planTask = nil
             }
@@ -216,6 +227,7 @@ final class DesignAgentStudio {
                         )
                     }.value
                     try Task.checkCancellation()
+                    busyStage = "Thinking with \(backendLabel)…"
                 }
                 let snapshot = DiscProjectSnapshot(projectCopy, opticalMetrics: visualPack?.metrics)
                 let turn = try await client.plan(
@@ -721,17 +733,28 @@ struct DesignAgentView: View {
     }
 
     private func streamingCard(agent: DesignAgentStudio) -> some View {
-        HStack(spacing: 8) {
-            ProgressView().controlSize(.small)
-            Text(agent.streamedCharacters > 0 ? "Designing… \(agent.streamedCharacters) chars" : "Designing…")
-                .font(Theme.caption)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Button("Stop") { agent.cancel() }
-                .controlSize(.mini)
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let elapsed = agent.busyStartedAt.map { max(0, Int(context.date.timeIntervalSince($0))) } ?? 0
+            let statusText: String = if agent.streamedCharacters > 0 {
+                "Designing… \(agent.streamedCharacters) chars · \(elapsed)s"
+            } else if elapsed > 0 {
+                "\(agent.busyStage) · \(elapsed)s"
+            } else {
+                agent.busyStage
+            }
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(statusText)
+                    .font(Theme.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                Button("Stop") { agent.cancel() }
+                    .controlSize(.mini)
+            }
+            .padding(10)
+            .studioGroupSurface(cornerRadius: 10)
         }
-        .padding(10)
-        .studioGroupSurface(cornerRadius: 10)
     }
 
     // MARK: Composer

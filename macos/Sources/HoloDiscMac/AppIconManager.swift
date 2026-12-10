@@ -82,13 +82,100 @@ final class AppIconManager {
     }
 }
 
-// MARK: - Settings App Icon Switcher
+// MARK: - App Appearance (System / Light / Dark)
+
+enum HoloDiscAppearance: String, CaseIterable, Identifiable, Codable, Sendable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: "System"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .system: "circle.lefthalf.filled"
+        case .light: "sun.max"
+        case .dark: "moon"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class AppearanceManager {
+    static let shared = AppearanceManager()
+    private static let defaultsKey = "HoloDisc.appearance.v1"
+
+    var selected: HoloDiscAppearance {
+        didSet {
+            UserDefaults.standard.set(selected.rawValue, forKey: Self.defaultsKey)
+            applyCurrentAppearance()
+        }
+    }
+
+    private init() {
+        if let raw = UserDefaults.standard.string(forKey: Self.defaultsKey),
+           let saved = HoloDiscAppearance(rawValue: raw) {
+            selected = saved
+        } else {
+            selected = .dark
+        }
+    }
+
+    func applyCurrentAppearance() {
+        let appearance = selected.nsAppearance
+        NSApp.appearance = appearance
+        for window in NSApp.windows {
+            window.appearance = appearance
+        }
+    }
+}
+
+// MARK: - Settings Appearance & App Icon Switcher
 
 struct AppIconPickerSection: View {
     @Bindable var manager: AppIconManager = .shared
+    @Bindable var appearance: AppearanceManager = .shared
 
     var body: some View {
-        Section {
+        Section("Theme") {
+            LabeledContent("Appearance") {
+                Picker("Appearance", selection: $appearance.selected) {
+                    ForEach(HoloDiscAppearance.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 220)
+            }
+        }
+
+        Section("App Icon") {
             LazyVGrid(
                 columns: Array(repeating: GridItem(.flexible(minimum: 90), spacing: 10), count: 4),
                 spacing: 10
@@ -104,10 +191,6 @@ struct AppIconPickerSection: View {
                 }
             }
             .padding(.vertical, 4)
-        } header: {
-            Text("App Icon")
-        } footer: {
-            Text("Updates the Dock and app switcher icon immediately and persists across launches.")
         }
     }
 }

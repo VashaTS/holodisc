@@ -16,7 +16,7 @@ enum StudioSnapshotQA {
         let outDir = URL(fileURLWithPath: args[idx + 1], isDirectory: true)
         Task { @MainActor in
             await execute(outputDir: outDir)
-            NSApp.terminate(nil)
+            exit(0)
         }
     }
 
@@ -42,11 +42,30 @@ enum StudioSnapshotQA {
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
 
-        // Wait for full-resolution hologram field to finish composing.
+        // Dismiss first-launch onboarding before studio captures so every screen renders unobstructed.
+        model.showOnboardingSheet = false
         await waitForCompose(model)
         try? await Task.sleep(for: .milliseconds(350))
 
+        // 0. Starting Home menu with real rendered thumbnails
+        model.showHome = true
+        model.showOnboardingSheet = false
+        model.refreshSavedProjects()
+        try? await Task.sleep(for: .milliseconds(150))
+        ProjectThumbnailStore.shared.prefetch(model.savedProjects)
+        for _ in 0..<40 {
+            let ready = model.savedProjects.allSatisfy {
+                ProjectThumbnailStore.shared.images[ProjectThumbnailStore.cacheKey(for: $0)] != nil
+            }
+            if ready { break }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        try? await Task.sleep(for: .milliseconds(250))
+        saveWindow(window, model: model, to: outputDir.appending(path: "00-home-menu.png"))
+
         // 1. Main Studio window — Design mode, Disc Settings (3D Stereo)
+        model.showHome = false
+        model.showOnboardingSheet = false
         model.mode = .design
         model.inspectorTab = .inspector
         model.setRenderStyle(.stereoParallax3D)
@@ -56,11 +75,14 @@ enum StudioSnapshotQA {
         try? await Task.sleep(for: .milliseconds(450))
         saveWindow(window, model: model, to: outputDir.appending(path: "01-main-studio-design.png"))
 
-        // 2. Selected Layer state — Curved 3D Text selected
-        model.selection = model.project.layers.first(where: { $0.kind == .curvedText3D })?.id
-            ?? model.project.layers.last?.id
+        // 2. Selected Layer state — 3D Star with Radial Symmetry active (tests Liquid Glass buttons, Symmetry contrast, Spacing slider, ? tooltips)
+        if let starID = model.project.layers.first(where: { $0.kind == .model3D })?.id ?? model.project.layers.first?.id {
+            model.selection = starID
+            model.setSymmetryMode(starID, .radial)
+        }
         model.status = nil
-        try? await Task.sleep(for: .milliseconds(400))
+        await waitForCompose(model)
+        try? await Task.sleep(for: .milliseconds(450))
         saveWindow(window, model: model, to: outputDir.appending(path: "02-selected-layer.png"))
 
         // 3. AI Disc Designer panel open
@@ -75,16 +97,21 @@ enum StudioSnapshotQA {
         try? await Task.sleep(for: .milliseconds(700))
         saveWindow(window, model: model, to: outputDir.appending(path: "04-burn-sheet.png"))
 
-        // Dismiss Burn sheet cleanly and capture Animate mode bonus state
+        // 5. Depth Hologram sheet open (verify always-visible Depth Engine row)
         model.showBurnSheet = false
-        try? await Task.sleep(for: .milliseconds(400))
-        model.mode = .animate
-        model.project.animation.mode = .tiltFlipbook
-        model.project.animation.preset = .spin
-        model.status = nil
-        await waitForCompose(model)
+        try? await Task.sleep(for: .milliseconds(300))
+        model.showDepthSheet = true
+        try? await Task.sleep(for: .milliseconds(500))
+        saveWindow(window, model: model, to: outputDir.appending(path: "05-depth-sheet.png"))
+
+        // 6. Light Mode studio check
+        model.showDepthSheet = false
+        try? await Task.sleep(for: .milliseconds(300))
+        let previousAppearance = AppearanceManager.shared.selected
+        AppearanceManager.shared.selected = .light
         try? await Task.sleep(for: .milliseconds(450))
-        saveWindow(window, model: model, to: outputDir.appending(path: "05-animate-mode.png"))
+        saveWindow(window, model: model, to: outputDir.appending(path: "06-light-mode.png"))
+        AppearanceManager.shared.selected = previousAppearance
 
         // Clear unsaved flag so termination doesn't prompt
         model.newProject()

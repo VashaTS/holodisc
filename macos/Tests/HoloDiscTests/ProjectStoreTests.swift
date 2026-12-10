@@ -562,6 +562,7 @@ struct ProjectStoreRoundTripTests {
         try stored("layer.carrierPeriodUm") { $0.layers[0].carrierPeriodUm = 0.98 }
         try stored("layer.repeatCount") { $0.layers[0].repeatCount = 7 }
         try stored("layer.symmetryMode") { $0.layers[0].symmetryMode = .quad }
+        try stored("layer.symmetrySpacing") { $0.layers[0].symmetrySpacing = 0.65 }
         try stored("layer.fillMode") { $0.layers[0].fillMode = .cover }
         try stored("layer.coverZoom") { $0.layers[0].coverZoom = 1.75 }
         try stored("layer order") { $0.layers.swapAt(0, 2) }
@@ -615,7 +616,7 @@ struct ProjectStoreRoundTripTests {
                                                   "curveAroundDisc", "curveStrength", "depthScale", "fillMode", "id",
                                                   "isVisible", "name", "pitch3DDeg", "radiusMm", "repeatCount",
                                                   "roll3DDeg", "rotationDeg", "scale", "spectralTint", "stereoViewMask",
-                                                  "symmetryMode", "yaw3DDeg", "zOffsetMm"], advice)
+                                                  "symmetryMode", "symmetrySpacing", "yaw3DDeg", "zOffsetMm"], advice)
         #expect(properties(project.animation) == ["flipbook", "frameCount", "illuminant", "mode", "preset"], advice)
         #expect(properties(Flipbook(name: "", frames: [], layerID: UUID())) == ["frames", "layerID", "name"], advice)
         #expect(properties(project.mediaFiles[0]) == ["discPath", "id", "sizeBytes", "url"], advice)

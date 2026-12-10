@@ -133,17 +133,138 @@ public struct TriangleMesh: Sendable, Hashable {
     }
 
     public mutating func append(_ other: TriangleMesh) {
+        guard !other.positions.isEmpty else { return }
         let base = UInt32(positions.count)
         positions.append(contentsOf: other.positions)
-        normals.append(contentsOf: other.normals.count == other.positions.count
-            ? other.normals : [SIMD3<Float>](repeating: SIMD3(0, 0, 1), count: other.positions.count))
-        indices.append(contentsOf: other.indices.map { $0 + base })
+        if other.normals.count == other.positions.count {
+            normals.append(contentsOf: other.normals)
+        } else {
+            normals.append(contentsOf: repeatElement(SIMD3<Float>(0, 0, 1), count: other.positions.count))
+        }
+        indices.reserveCapacity(indices.count + other.indices.count)
+        for idx in other.indices {
+            indices.append(idx &+ base)
+        }
     }
 
     public static func merged(_ meshes: [TriangleMesh]) -> TriangleMesh {
+        var totalPos = 0
+        var totalIdx = 0
+        for m in meshes {
+            totalPos += m.positions.count
+            totalIdx += m.indices.count
+        }
+        guard totalPos > 0 else { return .empty }
         var out = TriangleMesh()
-        for m in meshes { out.append(m) }
+        out.positions.reserveCapacity(totalPos)
+        out.normals.reserveCapacity(totalPos)
+        out.indices.reserveCapacity(totalIdx)
+        for m in meshes where !m.positions.isEmpty {
+            let base = UInt32(out.positions.count)
+            out.positions.append(contentsOf: m.positions)
+            if m.normals.count == m.positions.count {
+                out.normals.append(contentsOf: m.normals)
+            } else {
+                out.normals.append(contentsOf: repeatElement(SIMD3<Float>(0, 0, 1), count: m.positions.count))
+            }
+            for idx in m.indices {
+                out.indices.append(idx &+ base)
+            }
+        }
         return out
+    }
+
+    /// Expands one or more pre-bent canonical templates (placed at `angleDeg == 0`) into
+    /// rigidly Z-rotated copies in a single pre-allocated buffer pass — avoiding per-copy
+    /// Euler transforms, trig arc bending, normal recalculation, and array reallocations.
+    public static func instancedAboutZ(
+        templates: [TriangleMesh],
+        instances: [(templateIndex: Int, angleDeg: Double)]
+    ) -> TriangleMesh {
+        var totalPos = 0
+        var totalIdx = 0
+        for inst in instances {
+            let m = templates[inst.templateIndex]
+            totalPos += m.positions.count
+            totalIdx += m.indices.count
+        }
+        guard totalPos > 0 else { return .empty }
+
+        let positions = [SIMD3<Float>](unsafeUninitializedCapacity: totalPos) { buf, count in
+            var write = 0
+            for inst in instances {
+                let src = templates[inst.templateIndex].positions
+                let n = src.count
+                guard n > 0 else { continue }
+                let rad = inst.angleDeg * (.pi / 180.0)
+                let c = Float(cos(rad))
+                let s = Float(sin(rad))
+                if abs(s) < 1e-7 && c > 0 {
+                    src.withUnsafeBufferPointer { sp in
+                        for i in 0..<n { buf[write + i] = sp[i] }
+                    }
+                } else {
+                    src.withUnsafeBufferPointer { sp in
+                        for i in 0..<n {
+                            let p = sp[i]
+                            buf[write + i] = SIMD3(p.x * c - p.y * s, p.x * s + p.y * c, p.z)
+                        }
+                    }
+                }
+                write += n
+            }
+            count = write
+        }
+
+        let normals = [SIMD3<Float>](unsafeUninitializedCapacity: totalPos) { buf, count in
+            var write = 0
+            for inst in instances {
+                let tmpl = templates[inst.templateIndex]
+                let n = tmpl.positions.count
+                guard n > 0 else { continue }
+                let hasNormals = tmpl.normals.count == n
+                let rad = inst.angleDeg * (.pi / 180.0)
+                let c = Float(cos(rad))
+                let s = Float(sin(rad))
+                if !hasNormals {
+                    for i in 0..<n { buf[write + i] = SIMD3(0, 0, 1) }
+                } else if abs(s) < 1e-7 && c > 0 {
+                    tmpl.normals.withUnsafeBufferPointer { sp in
+                        for i in 0..<n { buf[write + i] = sp[i] }
+                    }
+                } else {
+                    tmpl.normals.withUnsafeBufferPointer { sp in
+                        for i in 0..<n {
+                            let v = sp[i]
+                            buf[write + i] = SIMD3(v.x * c - v.y * s, v.x * s + v.y * c, v.z)
+                        }
+                    }
+                }
+                write += n
+            }
+            count = write
+        }
+
+        let indices = [UInt32](unsafeUninitializedCapacity: totalIdx) { buf, count in
+            var write = 0
+            var base: UInt32 = 0
+            for inst in instances {
+                let tmpl = templates[inst.templateIndex]
+                let m = tmpl.indices.count
+                if m > 0 {
+                    tmpl.indices.withUnsafeBufferPointer { sp in
+                        for i in 0..<m { buf[write + i] = sp[i] &+ base }
+                    }
+                    write += m
+                }
+                base &+= UInt32(tmpl.positions.count)
+            }
+            count = write
+        }
+
+        // Keep positions mutable only if needed; silence unused var lint cleanly.
+        _ = positions.count
+        return TriangleMesh(positions: positions, normals: normals, indices: indices)
     }
 
     /// Every undirected edge is shared by exactly two triangles.
@@ -651,15 +772,43 @@ public func bendMeshOntoDiscArc(_ mesh: TriangleMesh, placement: DiscArcPlacemen
     let readDir = flip ? SIMD2(-sin(a0), cos(a0)) : SIMD2(sin(a0), -cos(a0))
     let upDir = flip ? -rHat : rHat
     var out = mesh
-    out.positions = mesh.positions.map { p in
-        let x = Double(p.x) * xScale
-        let y = Double(p.y)
-        let flat = rHat * R + readDir * x + upDir * y
-        let theta = flip ? a0 + x / R : a0 - x / R
-        let r = flip ? R - y : R + y
-        let arc = SIMD2(cos(theta), sin(theta)) * r
-        let q = flat * (1 - s) + arc * s
-        return SIMD3(Float(q.x), Float(q.y), p.z)
+    let count = mesh.positions.count
+    let invR = 1.0 / R
+    let oneMinusS = 1.0 - s
+    out.positions = [SIMD3<Float>](unsafeUninitializedCapacity: count) { buf, written in
+        mesh.positions.withUnsafeBufferPointer { sp in
+            if s <= 1e-9 {
+                for i in 0..<count {
+                    let p = sp[i]
+                    let x = Double(p.x) * xScale
+                    let y = Double(p.y)
+                    let q = rHat * R + readDir * x + upDir * y
+                    buf[i] = SIMD3(Float(q.x), Float(q.y), p.z)
+                }
+            } else if s >= 1.0 - 1e-9 {
+                for i in 0..<count {
+                    let p = sp[i]
+                    let x = Double(p.x) * xScale
+                    let y = Double(p.y)
+                    let theta = flip ? a0 + x * invR : a0 - x * invR
+                    let r = flip ? R - y : R + y
+                    buf[i] = SIMD3(Float(cos(theta) * r), Float(sin(theta) * r), p.z)
+                }
+            } else {
+                for i in 0..<count {
+                    let p = sp[i]
+                    let x = Double(p.x) * xScale
+                    let y = Double(p.y)
+                    let flat = rHat * R + readDir * x + upDir * y
+                    let theta = flip ? a0 + x * invR : a0 - x * invR
+                    let r = flip ? R - y : R + y
+                    let arc = SIMD2(cos(theta), sin(theta)) * r
+                    let q = flat * oneMinusS + arc * s
+                    buf[i] = SIMD3(Float(q.x), Float(q.y), p.z)
+                }
+            }
+        }
+        written = count
     }
     out.recalculateNormals()
     return out

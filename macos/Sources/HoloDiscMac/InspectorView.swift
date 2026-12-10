@@ -38,7 +38,8 @@ struct InspectorView: View {
 
 struct DesignInspector: View {
     @Bindable var model: StudioModel
-    @State private var fontFamilies: [String] = NSFontManager.shared.availableFontFamilies
+    @State private var handledCurvedTextFocusToken = 0
+    @FocusState private var curvedTextFocused: Bool
 
     var body: some View {
         if model.selectedLayerIDs.count > 1 {
@@ -68,15 +69,12 @@ struct DesignInspector: View {
                 Text("Disc Settings")
                     .font(.system(size: 11.5, weight: .medium))
                 Spacer()
-                Text(model.project.renderStyle.creativeLabel)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
             }
             .foregroundStyle(Theme.accent)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("Return to Disc Settings & Hologram Style")
+        .help("Return to Disc Settings")
 
         // Multi-selection identity header
         HStack(spacing: 8) {
@@ -100,43 +98,65 @@ struct DesignInspector: View {
             }
         }
 
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Button { model.duplicateSelection() } label: {
-                    Label("Duplicate", systemImage: "plus.square.on.square")
-                }
-                .controlSize(.small)
-                .help("Duplicate Selected Layers (⌘D)")
-
-                if hasNonCover {
-                    Button { model.mirrorSelection() } label: {
-                        Label("Mirror", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right")
-                    }
-                    .controlSize(.small)
-                    .help("Mirror Selected Layers (⌥⌘M)")
-
-                    Button { model.snapSelectionToRing() } label: {
-                        Label("Snap", systemImage: "scope")
-                    }
-                    .controlSize(.small)
-                    .help("Snap Selected Layers to Nearest Guide Ring (⌥⌘R)")
-                }
+        let primaryRow = HStack(spacing: 6) {
+            InspectorActionButton(
+                title: "Duplicate",
+                symbol: "plus.square.on.square",
+                help: "Duplicate Selected Layers (⌘D)"
+            ) {
+                model.duplicateSelection()
             }
 
-            HStack(spacing: 6) {
-                Button { model.moveSelection(by: 1) } label: {
-                    Label("Bring Forward", systemImage: "square.3.layers.3d.top.filled")
+            if hasNonCover {
+                InspectorActionButton(
+                    title: "Mirror",
+                    symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right",
+                    help: "Mirror Selected Layers (⌥⌘M)"
+                ) {
+                    model.mirrorSelection()
                 }
-                .controlSize(.small)
-                .disabled(!model.canMoveSelection(by: 1))
-                .help("Bring Selected Layers Forward")
 
-                Button { model.moveSelection(by: -1) } label: {
-                    Label("Send Backward", systemImage: "square.3.layers.3d.bottom.filled")
+                InspectorActionButton(
+                    title: "Snap",
+                    symbol: "scope",
+                    help: "Snap Selected Layers to Nearest Guide Ring (⌥⌘R)"
+                ) {
+                    model.snapSelectionToRing()
                 }
-                .controlSize(.small)
-                .disabled(!model.canMoveSelection(by: -1))
-                .help("Send Selected Layers Backward")
+            }
+        }
+
+        let orderRow = HStack(spacing: 6) {
+            InspectorActionButton(
+                title: "Bring Forward",
+                symbol: "square.3.layers.3d.top.filled",
+                disabled: !model.canMoveSelection(by: 1),
+                help: "Bring Selected Layers Forward"
+            ) {
+                model.moveSelection(by: 1)
+            }
+
+            InspectorActionButton(
+                title: "Send Backward",
+                symbol: "square.3.layers.3d.bottom.filled",
+                disabled: !model.canMoveSelection(by: -1),
+                help: "Send Selected Layers Backward"
+            ) {
+                model.moveSelection(by: -1)
+            }
+        }
+
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: 6) {
+                VStack(alignment: .leading, spacing: 6) {
+                    primaryRow
+                    orderRow
+                }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                primaryRow
+                orderRow
             }
         }
 
@@ -145,11 +165,16 @@ struct DesignInspector: View {
             InspectorSection("3D Depth") {
                 let uniqueTints = Set(layers.map(\.spectralTint))
                 let commonTint: LayerSpectralTint? = uniqueTints.count == 1 ? uniqueTints.first : nil
-                HStack {
+                HoverResetRow(
+                    isModified: commonTint != .neutral,
+                    help: "Reset Shimmer Tint to Default",
+                    onReset: { model.setSpectralTintForSelection(.neutral) }
+                ) {
                     Text("Shimmer Tint")
                         .font(Theme.label)
                         .foregroundStyle(.primary)
-                    Spacer()
+                    HelpInfoIcon("Shifts diffraction color balance while keeping smooth 3D parallax.")
+                    Spacer(minLength: 4)
                     Picker("Shimmer Tint", selection: Binding<LayerSpectralTint?>(
                         get: { commonTint },
                         set: { if let tint = $0 { model.setSpectralTintForSelection(tint) } }
@@ -163,9 +188,8 @@ struct DesignInspector: View {
                     }
                     .labelsHidden()
                     .controlSize(.small)
-                    .frame(maxWidth: 148)
+                    .frame(maxWidth: 136)
                 }
-                .help("Shifts diffraction color balance for all selected layers while keeping smooth 3D parallax")
             }
         }
 
@@ -200,15 +224,12 @@ struct DesignInspector: View {
                 Text("Disc Settings")
                     .font(.system(size: 11.5, weight: .medium))
                 Spacer()
-                Text(model.project.renderStyle.creativeLabel)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
             }
             .foregroundStyle(Theme.accent)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("Return to Disc Settings & Hologram Style")
+        .help("Return to Disc Settings")
 
         // Layer identity row
         HStack(spacing: 8) {
@@ -231,26 +252,39 @@ struct DesignInspector: View {
         }
 
         let isCover = layer.wrappedValue.kind != .curvedText3D && layer.wrappedValue.fillMode == .cover
-        HStack(spacing: 6) {
-            Button { model.duplicateSelection() } label: {
-                Label("Duplicate", systemImage: "plus.square.on.square")
+        let actionsRow = HStack(spacing: 6) {
+            InspectorActionButton(
+                title: "Duplicate",
+                symbol: "plus.square.on.square",
+                help: "Duplicate Layer (⌘D)"
+            ) {
+                model.duplicateSelection()
             }
-            .controlSize(.small)
-            .help("Duplicate Layer (⌘D)")
 
             if !isCover {
-                Button { model.mirrorSelection() } label: {
-                    Label("Mirror", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right")
+                InspectorActionButton(
+                    title: "Mirror",
+                    symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right",
+                    help: "Mirror Layer (⌥⌘M)"
+                ) {
+                    model.mirrorSelection()
                 }
-                .controlSize(.small)
-                .help("Mirror Layer (⌥⌘M)")
 
-                Button { model.snapSelectionToRing() } label: {
-                    Label("Snap", systemImage: "scope")
+                InspectorActionButton(
+                    title: "Snap",
+                    symbol: "scope",
+                    help: "Snap to Nearest Guide Ring (⌥⌘R)"
+                ) {
+                    model.snapSelectionToRing()
                 }
-                .controlSize(.small)
-                .help("Snap to Nearest Guide Ring (⌥⌘R)")
             }
+        }
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: 6) {
+                actionsRow
+            }
+        } else {
+            actionsRow
         }
 
         Divider()
@@ -259,15 +293,33 @@ struct DesignInspector: View {
             InspectorSection("Text") {
                 TextField("Curved text", text: spec.text)
                     .textFieldStyle(.roundedBorder)
-                SegmentedRow(
-                    title: "Arc Placement",
-                    selection: Binding(
-                        get: { layer.wrappedValue.textArc ?? .top },
-                        set: { model.setTextArc(layer.wrappedValue.id, $0) }
-                    ),
-                    options: TextArcPlacement.allCases.map { ($0, $0.label) }
-                )
-                InstrumentSlider(label: "Font Size", value: spec.fontSizeMm, range: 2...12) {
+                    .focused($curvedTextFocused)
+                    .onAppear {
+                        focusCurvedTextFieldIfRequested()
+                    }
+                    .onChange(of: model.focusCurvedTextToken) { _, _ in
+                        focusCurvedTextFieldIfRequested()
+                    }
+                HoverResetRow(
+                    isModified: (layer.wrappedValue.textArc ?? .top) != .top,
+                    help: "Reset Arc Placement to Top",
+                    onReset: { model.setTextArc(layer.wrappedValue.id, .top) }
+                ) {
+                    SegmentedRow(
+                        title: "Arc Placement",
+                        selection: Binding(
+                            get: { layer.wrappedValue.textArc ?? .top },
+                            set: { model.setTextArc(layer.wrappedValue.id, $0) }
+                        ),
+                        options: TextArcPlacement.allCases.map { ($0, $0.label) }
+                    )
+                }
+                InstrumentSlider(
+                    label: "Font Size",
+                    value: spec.fontSizeMm,
+                    range: 2...12,
+                    defaultValue: 5.0
+                ) {
                     String(format: "%.1f mm", $0)
                 }
             }
@@ -276,39 +328,71 @@ struct DesignInspector: View {
 
         InspectorSection("Placement") {
             if layer.wrappedValue.kind != .curvedText3D {
-                SegmentedRow(
-                    title: "Fill Mode",
-                    selection: Binding(
-                        get: { layer.wrappedValue.fillMode },
-                        set: { model.setFillMode(layer.wrappedValue.id, $0) }
-                    ),
-                    options: LayerFillMode.allCases.map { ($0, $0.label) }
-                )
-                .help("Place on a specific ring or fill the full 116 mm disc")
+                HoverResetRow(
+                    isModified: layer.wrappedValue.fillMode != .ring,
+                    help: "Reset Fill Mode to Default",
+                    onReset: { model.setFillMode(layer.wrappedValue.id, .ring) }
+                ) {
+                    SegmentedRow(
+                        title: "Fill Mode",
+                        selection: Binding(
+                            get: { layer.wrappedValue.fillMode },
+                            set: { model.setFillMode(layer.wrappedValue.id, $0) }
+                        ),
+                        options: LayerFillMode.allCases.map { ($0, $0.label) }
+                    )
+                    .help("Place on a specific ring or fill the full 116 mm disc")
+                }
             }
             if isCover {
-                InstrumentSlider(label: "Zoom", value: layer.coverZoom, range: DiscLayer.coverZoomRange) {
+                InstrumentSlider(
+                    label: "Zoom",
+                    value: layer.coverZoom,
+                    range: DiscLayer.coverZoomRange,
+                    defaultValue: 1.0
+                ) {
                     String(format: "%.2f×", $0)
                 }
-                InstrumentSlider(label: "Rotation", value: layer.rotationDeg, range: -180...180) {
+                InstrumentSlider(
+                    label: "Rotation",
+                    value: layer.rotationDeg,
+                    range: -180...180,
+                    defaultValue: 0
+                ) {
                     String(format: "%.0f°", $0)
                 }
             } else {
                 InstrumentSlider(
                     label: "Ring Radius",
                     value: layer.radiusMm,
-                    range: layer.wrappedValue.kind == .curvedText3D ? 26...56 : 20...58
+                    range: layer.wrappedValue.kind == .curvedText3D ? 26...56 : 20...58,
+                    defaultValue: layer.wrappedValue.kind == .curvedText3D ? 50 : 41
                 ) {
                     String(format: "%.1f mm", $0)
                 }
-                InstrumentSlider(label: "Angle", value: layer.angleDeg, range: 0...360) {
+                InstrumentSlider(
+                    label: "Angle",
+                    value: layer.angleDeg,
+                    range: 0...360,
+                    defaultValue: 90
+                ) {
                     String(format: "%.0f°", $0)
                 }
                 if layer.wrappedValue.kind != .curvedText3D {
-                    InstrumentSlider(label: "Size", value: layer.scale, range: 2...48) {
+                    InstrumentSlider(
+                        label: "Size",
+                        value: layer.scale,
+                        range: 2...48,
+                        defaultValue: 9
+                    ) {
                         String(format: "%.1f mm", $0)
                     }
-                    InstrumentSlider(label: "Rotation", value: layer.rotationDeg, range: -180...180) {
+                    InstrumentSlider(
+                        label: "Rotation",
+                        value: layer.rotationDeg,
+                        range: -180...180,
+                        defaultValue: 0
+                    ) {
                         String(format: "%.0f°", $0)
                     }
                 }
@@ -319,19 +403,36 @@ struct DesignInspector: View {
             Divider()
             InspectorSection("3D Depth") {
                 if layer.wrappedValue.kind != .curvedText3D {
-                    InstrumentSlider(label: "Depth Relief", value: layer.depthScale, range: DiscLayer.depthScaleRange) {
+                    InstrumentSlider(
+                        label: "Depth Relief",
+                        value: layer.depthScale,
+                        range: DiscLayer.depthScaleRange,
+                        help: "Controls how tall the 3D surface rises off the disc.",
+                        defaultValue: 1.0
+                    ) {
                         String(format: "%.2f×", $0)
                     }
                 }
-                InstrumentSlider(label: "Float Depth", value: layer.zOffsetMm, range: DiscLayer.zOffsetRange) {
+                InstrumentSlider(
+                    label: "Float Depth",
+                    value: layer.zOffsetMm,
+                    range: DiscLayer.zOffsetRange,
+                    help: "Moves the hologram forward in front of the disc (+) or recessed behind it (−).",
+                    defaultValue: 0.0
+                ) {
                     String(format: "%+.1f mm", $0)
                 }
                 if model.project.stereoViewPreset == .continuousFullBand8 {
-                    HStack {
+                    HoverResetRow(
+                        isModified: layer.wrappedValue.spectralTint != .neutral,
+                        help: "Reset Shimmer Tint to Default",
+                        onReset: { layer.spectralTint.wrappedValue = .neutral }
+                    ) {
                         Text("Shimmer Tint")
                             .font(Theme.label)
                             .foregroundStyle(.primary)
-                        Spacer()
+                        HelpInfoIcon("Shifts diffraction color balance while keeping smooth 3D parallax.")
+                        Spacer(minLength: 4)
                         Picker("Shimmer Tint", selection: layer.spectralTint) {
                             ForEach(LayerSpectralTint.allCases) { tint in
                                 Text(tint.label).tag(tint)
@@ -339,9 +440,8 @@ struct DesignInspector: View {
                         }
                         .labelsHidden()
                         .controlSize(.small)
-                        .frame(maxWidth: 148)
+                        .frame(maxWidth: 136)
                     }
-                    .help("Shifts diffraction color balance for this layer while keeping smooth 3D parallax")
                 }
             }
         }
@@ -360,45 +460,93 @@ struct DesignInspector: View {
         }
     }
 
+    private func focusCurvedTextFieldIfRequested() {
+        let token = model.focusCurvedTextToken
+        guard token > 0, token != handledCurvedTextFocusToken else { return }
+        handledCurvedTextFocusToken = token
+        Task { @MainActor in
+            await Task.yield()
+            curvedTextFocused = true
+            await Task.yield()
+            NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
+        }
+    }
+
     @ViewBuilder
     private func symmetrySection(_ layer: Binding<DiscLayer>) -> some View {
         let current = layer.wrappedValue.symmetryMode
-        InspectorSection("Symmetry") {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
+        InspectorSection(
+            "Symmetry",
+            isModified: current != .none,
+            resetHelp: "Reset Symmetry to Off",
+            onReset: { model.setSymmetryMode(layer.wrappedValue.id, .none) }
+        ) {
+            let grid = LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
                 ForEach(SymmetryMode.allCases) { mode in
                     SymmetryModeButton(mode: mode, selected: mode == current) {
                         model.setSymmetryMode(layer.wrappedValue.id, mode)
                     }
                 }
             }
+            if #available(macOS 26.0, *) {
+                GlassEffectContainer(spacing: 6) {
+                    grid
+                }
+            } else {
+                grid
+            }
             if current.usesCount {
-                HStack(spacing: 4) {
+                let pills = HStack(spacing: 4) {
                     ForEach(current.countPresets, id: \.self) { n in
                         CountPresetPill(count: n, selected: layer.wrappedValue.repeatCount == n) {
                             model.setSymmetryCount(layer.wrappedValue.id, n)
                         }
                     }
                 }
+                if #available(macOS 26.0, *) {
+                    GlassEffectContainer(spacing: 4) {
+                        pills
+                    }
+                } else {
+                    pills
+                }
                 let count = Binding<Int>(
                     get: { layer.wrappedValue.repeatCount },
                     set: { model.setSymmetryCount(layer.wrappedValue.id, $0) }
                 )
-                Stepper(value: count, in: current.countRange) {
-                    HStack {
-                        Text(current == .kaleidoscope ? "Folds" : "Copies")
-                            .font(Theme.label)
-                        Spacer()
-                        Text(
-                            current == .kaleidoscope
-                                ? "\(layer.wrappedValue.repeatCount) folds (\(layer.wrappedValue.symmetryInstances.count))"
-                                : "×\(layer.wrappedValue.repeatCount)"
-                        )
-                        .font(Theme.readout)
-                        .foregroundStyle(.secondary)
+                HoverResetRow(
+                    isModified: layer.wrappedValue.repeatCount != 6,
+                    help: "Reset \(current == .kaleidoscope ? "Folds" : "Copies") to Default",
+                    onReset: { model.setSymmetryCount(layer.wrappedValue.id, 6) }
+                ) {
+                    Stepper(value: count, in: current.countRange) {
+                        HStack {
+                            Text(current == .kaleidoscope ? "Folds" : "Copies")
+                                .font(Theme.label)
+                            Spacer()
+                            Text(
+                                current == .kaleidoscope
+                                    ? "\(layer.wrappedValue.repeatCount) folds (\(layer.wrappedValue.symmetryInstances.count))"
+                                    : "×\(layer.wrappedValue.repeatCount)"
+                            )
+                            .font(Theme.readout)
+                            .foregroundStyle(.secondary)
+                        }
                     }
+                    .controlSize(.small)
+                    .help(current == .kaleidoscope ? "Mirror folds around the disc" : "Copies spaced evenly around 360°")
                 }
-                .controlSize(.small)
-                .help(current == .kaleidoscope ? "Mirror folds around the disc" : "Copies spaced evenly around 360°")
+            }
+            if current != .none {
+                InstrumentSlider(
+                    label: "Spacing",
+                    value: layer.symmetrySpacing,
+                    range: current == .radial ? 0.15...1.0 : DiscLayer.symmetrySpacingRange,
+                    help: "Adjusts how close together or far apart symmetry copies sit.",
+                    defaultValue: 1.0
+                ) {
+                    String(format: "%.0f%%", $0 * 100)
+                }
             }
         }
     }
@@ -417,86 +565,192 @@ struct DesignInspector: View {
                         : min(340, max(20, CurvedText3D.autoArcSpanDeg(spec.wrappedValue, radiusMm: layer.wrappedValue.radiusMm)))
                 }
             )
-            HStack(spacing: 6) {
-                Picker("Font", selection: spec.fontFamily) {
-                    ForEach(fontFamilies, id: \.self) { Text($0).tag($0) }
+            HoverResetRow(
+                isModified: spec.wrappedValue.fontFamily != "Helvetica Neue" || spec.wrappedValue.fontStyle != "Bold",
+                help: "Reset Font to Default",
+                onReset: {
+                    var next = spec.wrappedValue
+                    next.fontFamily = "Helvetica Neue"
+                    next.fontStyle = "Bold"
+                    spec.wrappedValue = next
                 }
-                .labelsHidden()
-                Picker("Style", selection: style) {
-                    Text("Regular").tag("")
-                    ForEach(["Bold", "Heavy", "Black", "Medium", "Light"], id: \.self) { Text($0).tag($0) }
+            ) {
+                HStack(spacing: 6) {
+                    FontPickerPopoverButton(selection: spec.fontFamily)
+                    Picker("Style", selection: style) {
+                        Text("Regular").tag("")
+                        ForEach(["Bold", "Heavy", "Black", "Medium", "Light"], id: \.self) { Text($0).tag($0) }
+                    }
+                    .labelsHidden()
+                    .frame(width: 84)
                 }
-                .labelsHidden()
-                .frame(width: 92)
+                .controlSize(.small)
             }
-            .controlSize(.small)
-            InstrumentSlider(label: "Tracking", value: spec.trackingEm, range: -0.1...0.6) {
+            InstrumentSlider(
+                label: "Tracking",
+                value: spec.trackingEm,
+                range: -0.1...0.6,
+                help: "Adds or removes space between letters along the arc.",
+                defaultValue: 0.08
+            ) {
                 String(format: "%.2f em", $0)
             }
-            InstrumentSlider(label: "Curvature", value: layer.curveStrength, range: 0...1) {
+            InstrumentSlider(
+                label: "Curvature",
+                value: layer.curveStrength,
+                range: 0...1,
+                help: "Bends flat text to follow the circular disc track.",
+                defaultValue: 1.0
+            ) {
                 String(format: "%.0f%%", $0 * 100)
             }
-            InstrumentSlider(label: "Extrusion", value: spec.extrusionDepthMm, range: 0.2...6) {
+            InstrumentSlider(
+                label: "Extrusion",
+                value: spec.extrusionDepthMm,
+                range: 0.2...6,
+                help: "Thickness of the carved 3D letters in millimeters.",
+                defaultValue: 1.6
+            ) {
                 String(format: "%.1f mm", $0)
             }
             if model.project.renderStyle != .stereoParallax3D {
-                InstrumentSlider(label: "Float Depth", value: layer.zOffsetMm, range: DiscLayer.zOffsetRange) {
+                InstrumentSlider(
+                    label: "Float Depth",
+                    value: layer.zOffsetMm,
+                    range: DiscLayer.zOffsetRange,
+                    help: "Moves the hologram forward in front of the disc (+) or recessed behind it (−).",
+                    defaultValue: 0.0
+                ) {
                     String(format: "%+.1f mm", $0)
                 }
             }
-            Toggle("Auto Arc Span", isOn: autoSpan)
-                .toggleStyle(.checkbox)
-                .font(Theme.label)
+            HoverResetRow(
+                isModified: !autoSpan.wrappedValue,
+                help: "Reset to Auto Arc Span",
+                onReset: { autoSpan.wrappedValue = true }
+            ) {
+                Toggle("Auto Arc Span", isOn: autoSpan)
+                    .toggleStyle(.checkbox)
+                    .font(Theme.label)
+                Spacer(minLength: 0)
+            }
             if !autoSpan.wrappedValue {
+                let autoDeg = min(340, max(20, CurvedText3D.autoArcSpanDeg(spec.wrappedValue, radiusMm: layer.wrappedValue.radiusMm)))
                 InstrumentSlider(
                     label: "Arc Span",
                     value: Binding(get: { spec.wrappedValue.arcSpanDeg ?? 120 }, set: { spec.wrappedValue.arcSpanDeg = $0 }),
-                    range: 20...340
+                    range: 20...340,
+                    help: "Angular width of the curved text around the disc.",
+                    defaultValue: autoDeg
                 ) {
                     String(format: "%.0f°", $0)
                 }
             }
         } else {
             if model.project.renderStyle != .stereoParallax3D {
-                InstrumentSlider(label: "Depth Relief", value: layer.depthScale, range: DiscLayer.depthScaleRange) {
+                InstrumentSlider(
+                    label: "Depth Relief",
+                    value: layer.depthScale,
+                    range: DiscLayer.depthScaleRange,
+                    help: "Controls how tall the 3D surface rises off the disc.",
+                    defaultValue: 1.0
+                ) {
                     String(format: "%.2f×", $0)
                 }
-                InstrumentSlider(label: "Float Depth", value: layer.zOffsetMm, range: DiscLayer.zOffsetRange) {
+                InstrumentSlider(
+                    label: "Float Depth",
+                    value: layer.zOffsetMm,
+                    range: DiscLayer.zOffsetRange,
+                    help: "Moves the hologram forward in front of the disc (+) or recessed behind it (−).",
+                    defaultValue: 0.0
+                ) {
                     String(format: "%+.1f mm", $0)
                 }
             }
             if layer.wrappedValue.kind == .model3D {
-                InstrumentSlider(label: "3D Yaw", value: layer.yaw3DDeg, range: -180...180) {
+                InstrumentSlider(
+                    label: "3D Yaw",
+                    value: layer.yaw3DDeg,
+                    range: -180...180,
+                    help: "Rotates the 3D model left or right around its vertical axis.",
+                    defaultValue: 0.0
+                ) {
                     String(format: "%.0f°", $0)
                 }
-                InstrumentSlider(label: "3D Pitch", value: layer.pitch3DDeg, range: -90...90) {
+                InstrumentSlider(
+                    label: "3D Pitch",
+                    value: layer.pitch3DDeg,
+                    range: -90...90,
+                    help: "Tilts the 3D model forward or backward.",
+                    defaultValue: 0.0
+                ) {
                     String(format: "%.0f°", $0)
                 }
-                InstrumentSlider(label: "3D Roll", value: layer.roll3DDeg, range: -180...180) {
+                InstrumentSlider(
+                    label: "3D Roll",
+                    value: layer.roll3DDeg,
+                    range: -180...180,
+                    help: "Rotates the 3D model clockwise or counterclockwise.",
+                    defaultValue: 0.0
+                ) {
                     String(format: "%.0f°", $0)
                 }
             }
             if layer.wrappedValue.fillMode == .ring {
-                Toggle("Curve Around Disc", isOn: layer.curveAroundDisc)
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .font(Theme.label)
+                HoverResetRow(
+                    isModified: layer.wrappedValue.curveAroundDisc,
+                    help: "Reset Curve Around Disc to Default",
+                    onReset: { layer.curveAroundDisc.wrappedValue = false }
+                ) {
+                    Toggle("Curve Around Disc", isOn: layer.curveAroundDisc)
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .font(Theme.label)
+                    HelpInfoIcon("Wraps a ring layer along the circular track instead of keeping it flat.")
+                    Spacer(minLength: 0)
+                }
                 if layer.wrappedValue.curveAroundDisc {
-                    InstrumentSlider(label: "Curvature", value: layer.curveStrength, range: 0...1) {
+                    InstrumentSlider(
+                        label: "Curvature",
+                        value: layer.curveStrength,
+                        range: 0...1,
+                        help: "How strongly the layer bends along the circular disc track.",
+                        defaultValue: 1.0
+                    ) {
                         String(format: "%.0f%%", $0 * 100)
                     }
                 }
             }
             if let relief = relief(layer) {
-                InstrumentSlider(label: "Relief Threshold", value: relief.threshold, range: 0.05...0.95) {
+                InstrumentSlider(
+                    label: "Relief Threshold",
+                    value: relief.threshold,
+                    range: 0.05...0.95,
+                    help: "Brightness cutoff separating foreground artwork from the background.",
+                    defaultValue: 0.5
+                ) {
                     String(format: "%.2f", $0)
                 }
-                InstrumentSlider(label: "Relief Height", value: relief.reliefHeight, range: 0.02...0.8) {
+                InstrumentSlider(
+                    label: "Relief Height",
+                    value: relief.reliefHeight,
+                    range: 0.02...0.8,
+                    help: "Maximum embossed height of the 2D artwork relief.",
+                    defaultValue: 0.22
+                ) {
                     String(format: "%.2f", $0)
                 }
-                Toggle("Invert Polarity", isOn: relief.invert)
-                    .toggleStyle(.checkbox)
-                    .font(Theme.label)
+                HoverResetRow(
+                    isModified: relief.wrappedValue.invert,
+                    help: "Reset Invert Polarity to Default",
+                    onReset: { relief.invert.wrappedValue = false }
+                ) {
+                    Toggle("Invert Polarity", isOn: relief.invert)
+                        .toggleStyle(.checkbox)
+                        .font(Theme.label)
+                    HelpInfoIcon("Swaps dark and bright areas so dark shapes rise instead of bright ones.")
+                    Spacer(minLength: 0)
+                }
             }
         }
     }
@@ -521,7 +775,13 @@ struct DesignInspector: View {
             let cell = solveGratingCell(targetPeriodUm: layer.wrappedValue.carrierPeriodUm, brilliance: 1)
             let lobes = lobeGeometry(lightElevationDeg: model.project.lightElevationDeg, periodUm: cell.carrier.periodUm)
             VStack(alignment: .leading, spacing: 6) {
-                InstrumentSlider(label: "Carrier Period", value: layer.carrierPeriodUm, range: 0.5...1.4) {
+                InstrumentSlider(
+                    label: "Carrier Period",
+                    value: layer.carrierPeriodUm,
+                    range: 0.5...1.4,
+                    help: "Micro-grating spacing (µm) that sets rainbow angle and color spread.",
+                    defaultValue: 1.19
+                ) {
                     String(format: "%.3f µm", $0)
                 }
                 Readout(label: "Q Carrier", value: "\(cell.carrier.label) · \(String(format: "%.4f µm", cell.carrier.periodUm))")
@@ -555,7 +815,12 @@ struct DesignInspector: View {
 
             Divider()
 
-            InspectorSection("Disc Style") {
+            InspectorSection(
+                "Disc Style",
+                isModified: model.project.renderStyle != .sculpted3D,
+                resetHelp: "Reset Disc Style to Default",
+                onReset: { model.setRenderStyle(.sculpted3D) }
+            ) {
                 SegmentedRow(
                     title: "Disc Style",
                     selection: Binding(
@@ -630,7 +895,12 @@ struct DesignInspector: View {
 
         return QuietDisclosure("Optical Physics & Calibration") {
             if style == .stereoParallax3D {
-                FieldGroup("Stereo Carrier Preset") {
+                FieldGroup(
+                    "Stereo Carrier Preset",
+                    help: "Chooses how many viewing angles and grating carriers encode the 3D depth.",
+                    isModified: activePreset != .continuousFullBand8,
+                    onReset: { model.setStereoViewPreset(.continuousFullBand8) }
+                ) {
                     SegmentedRow<StereoViewPreset?>(
                         title: "Stereo Carrier Preset",
                         selection: Binding(
@@ -649,7 +919,12 @@ struct DesignInspector: View {
                     )
                 }
 
-                FieldGroup("Stereo Projection") {
+                FieldGroup(
+                    "Stereo Projection",
+                    help: "Sets how 3D parallax aligns across the disc as you tilt or rotate it.",
+                    isModified: projectionChoice != .uprightTopArc,
+                    onReset: { model.setStereoProjectionMode(.uprightTopArc) }
+                ) {
                     SegmentedRow(
                         title: "Stereo Projection",
                         selection: Binding(
@@ -671,27 +946,67 @@ struct DesignInspector: View {
             }
 
             if showViews {
-                InstrumentSlider(label: "Parallax Views", value: viewsBinding, range: 8...36, step: 1) {
+                InstrumentSlider(
+                    label: "Parallax Views",
+                    value: viewsBinding,
+                    range: 8...36,
+                    step: 1,
+                    help: "Number of perspective angles baked into the hologram across the disc.",
+                    defaultValue: 16
+                ) {
                     "\(Int($0))"
                 }
             }
 
-            InstrumentSlider(label: "Light Elevation", value: elevation, range: 5...85) {
+            InstrumentSlider(
+                label: "Light Elevation",
+                value: elevation,
+                range: 5...85,
+                help: "Vertical angle of the viewing lamp above the disc surface.",
+                defaultValue: 35
+            ) {
                 String(format: "%.0f°", $0)
             }
-            InstrumentSlider(label: "Light Azimuth", value: azimuth, range: 0...360) {
+            InstrumentSlider(
+                label: "Light Azimuth",
+                value: azimuth,
+                range: 0...360,
+                help: "Compass direction of the viewing lamp around the disc.",
+                defaultValue: 225
+            ) {
                 String(format: "%.0f°", $0)
             }
 
-            HStack(spacing: 14) {
-                Toggle("Twin ±1 Orders", isOn: $model.render.twinOrders).toggleStyle(.checkbox)
-                Toggle("DVD Glare", isOn: $model.render.dvdGlare).toggleStyle(.checkbox)
+            HoverResetRow(
+                isModified: model.render.twinOrders || model.render.dvdGlare,
+                help: "Reset Optical Toggles to Default",
+                onReset: {
+                    model.render.twinOrders = false
+                    model.render.dvdGlare = false
+                }
+            ) {
+                HStack(spacing: 10) {
+                    HStack(spacing: 3) {
+                        Toggle("Twin ±1 Orders", isOn: $model.render.twinOrders).toggleStyle(.checkbox)
+                        HelpInfoIcon("Simulates both +1 and −1 diffraction reflections seen under a bright lamp.")
+                    }
+                    HStack(spacing: 3) {
+                        Toggle("DVD Glare", isOn: $model.render.dvdGlare).toggleStyle(.checkbox)
+                        HelpInfoIcon("Simulates subtle surface reflection off the polycarbonate disc layer.")
+                    }
+                }
+                .font(Theme.label)
+                Spacer(minLength: 0)
             }
-            .font(Theme.label)
 
             Divider()
 
-            FieldGroup("Media Stock & Spiral Shear") {
+            FieldGroup(
+                "Media Stock & Spiral Shear",
+                help: "Compensates for track pitch and spiral twist on your BD-R brand.",
+                isModified: model.project.mediaPreset != .verbatimHTL,
+                onReset: { model.setMediaPreset(.verbatimHTL) }
+            ) {
                 Picker("Media Stock", selection: Binding(
                     get: { model.project.mediaPreset },
                     set: { model.setMediaPreset($0) }
@@ -703,7 +1018,14 @@ struct DesignInspector: View {
                 .labelsHidden()
                 .controlSize(.small)
 
-                InstrumentSlider(label: "Spiral Shear Trim", value: shearBinding, range: -45...45, step: 1) {
+                InstrumentSlider(
+                    label: "Spiral Shear Trim",
+                    value: shearBinding,
+                    range: -45...45,
+                    step: 1,
+                    help: "Fine rotational trim to straighten vertical hologram lines on burned discs.",
+                    defaultValue: 0
+                ) {
                     let v = Int($0.rounded())
                     return v > 0 ? "+\(v)°" : "\(v)°"
                 }
@@ -772,7 +1094,15 @@ struct AnimateInspector: View {
 
     var body: some View {
         let anim = $model.discAnimation
-        InspectorSection("Animation") {
+        InspectorSection(
+            "Animation",
+            isModified: model.project.animation.mode != .static3D,
+            resetHelp: "Reset Animation Mode to Default",
+            onReset: {
+                model.checkpoint()
+                model.project.animation.mode = .static3D
+            }
+        ) {
             SegmentedRow(
                 title: "Animation Mode",
                 selection: anim.mode,
@@ -794,7 +1124,15 @@ struct AnimateInspector: View {
 
         if model.project.animation.mode != .static3D {
             Divider()
-            InspectorSection("Motion") {
+            InspectorSection(
+                "Motion",
+                isModified: model.project.animation.preset != .spin,
+                resetHelp: "Reset Motion Preset to Default",
+                onReset: {
+                    model.checkpoint()
+                    model.project.animation.preset = .spin
+                }
+            ) {
                 if let book = model.project.animation.flipbook {
                     HStack {
                         StatusPill(text: "\(book.name) · \(book.frames.count) frames", symbol: "film", tone: .accent)
@@ -815,16 +1153,25 @@ struct AnimateInspector: View {
                             }
                         }
                     }
-                    Stepper(value: anim.frameCount, in: DiscAnimation.frameRange) {
-                        HStack {
-                            Text("Frames").font(Theme.label)
-                            Spacer()
-                            Text("\(model.project.animation.frameCount)")
-                                .font(Theme.readout)
-                                .foregroundStyle(.secondary)
+                    HoverResetRow(
+                        isModified: model.project.animation.frameCount != 4,
+                        help: "Reset Frames to Default",
+                        onReset: {
+                            model.checkpoint()
+                            model.project.animation.frameCount = 4
                         }
+                    ) {
+                        Stepper(value: anim.frameCount, in: DiscAnimation.frameRange) {
+                            HStack {
+                                Text("Frames").font(Theme.label)
+                                Spacer()
+                                Text("\(model.project.animation.frameCount)")
+                                    .font(Theme.readout)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .controlSize(.small)
                     }
-                    .controlSize(.small)
                 }
 
                 Button { model.chooseFlipbook() } label: {
@@ -916,6 +1263,25 @@ struct MixtapeInspector: View {
     var body: some View {
         let account = model.account
         let studio = model.mixtape
+        InspectorSection(
+            "Band Position",
+            help: "Places playable data files on the inner or outer ring, leaving the rest for holograms.",
+            isModified: model.project.mediaPosition != .inner,
+            resetHelp: "Reset Band Position to Default",
+            onReset: { model.setMediaPosition(.inner) }
+        ) {
+            SegmentedRow(
+                title: "Band Position",
+                selection: Binding(
+                    get: { model.project.mediaPosition },
+                    set: { model.setMediaPosition($0) }
+                ),
+                options: MediaPosition.allCases.map { ($0, $0.label) }
+            )
+        }
+
+        Divider()
+
         InspectorSection("Disc Media") {
             HStack {
                 Label(
@@ -927,17 +1293,6 @@ struct MixtapeInspector: View {
                 Spacer()
                 Button("Add Files…") { model.chooseMedia(for: nil) }
                     .controlSize(.small)
-            }
-
-            FieldGroup("Band Position") {
-                SegmentedRow(
-                    title: "Band Position",
-                    selection: Binding(
-                        get: { model.project.mediaPosition },
-                        set: { model.setMediaPosition($0) }
-                    ),
-                    options: MediaPosition.allCases.map { ($0, $0.label) }
-                )
             }
 
             if model.project.mediaFiles.isEmpty {
@@ -1020,6 +1375,8 @@ struct MixtapeInspector: View {
                         }
                     }
                 }
+                .padding(.horizontal, 1)
+                .padding(.vertical, 1)
             }
             .scrollIndicators(.never)
 
@@ -1242,42 +1599,79 @@ private enum StereoProjectionChoice: String, CaseIterable, Hashable {
     }
 }
 
+private struct InspectorActionButton: View {
+    let title: String
+    let symbol: String
+    var disabled = false
+    let help: String
+    let action: () -> Void
+    @State private var hovered = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: symbol)
+                    .font(.system(size: 11.5, weight: .medium))
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .foregroundStyle(disabled ? Color.secondary.opacity(0.5) : .primary)
+            .frame(maxWidth: .infinity, minHeight: 30, maxHeight: 30)
+            .padding(.horizontal, 6)
+            .modifier(SymmetryLiquidGlassModifier(
+                selected: false,
+                isActiveAccent: false,
+                hovered: hovered && !disabled,
+                reduceTransparency: reduceTransparency,
+                shape: shape
+            ))
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.55 : 1)
+        .onHover { hovered = $0 }
+        .help(help)
+    }
+}
+
 private struct SymmetryModeButton: View {
     let mode: SymmetryMode
     let selected: Bool
     let action: () -> Void
     @State private var hovered = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private var isActiveAccent: Bool { selected && mode != .none }
+    private let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
 
     var body: some View {
         Button(action: action) {
             VStack(spacing: 3) {
                 Image(systemName: mode.symbol)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.system(size: 13, weight: .medium))
                 Text(mode.shortLabel)
-                    .font(.system(size: 10.5, weight: selected ? .semibold : .regular))
+                    .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
             }
             .foregroundStyle(
-                isActiveAccent ? Theme.accent
+                isActiveAccent ? Color.white
                 : (selected ? .primary : (hovered ? .primary : .secondary))
             )
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
-            .background(
-                isActiveAccent ? Theme.accent.opacity(0.18)
-                : (selected ? Color.white.opacity(0.14) : (hovered ? Theme.surfaceHover : Theme.surfaceElevated)),
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(
-                        isActiveAccent ? Theme.accent.opacity(0.55)
-                        : (selected ? Color.white.opacity(0.24) : Theme.hairlineSubtle),
-                        lineWidth: 0.75
-                    )
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .frame(maxWidth: .infinity, minHeight: 42)
+            .padding(.vertical, 4)
+            .modifier(SymmetryLiquidGlassModifier(
+                selected: selected,
+                isActiveAccent: isActiveAccent,
+                hovered: hovered,
+                reduceTransparency: reduceTransparency,
+                shape: shape
+            ))
+            .contentShape(shape)
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
@@ -1287,24 +1681,86 @@ private struct SymmetryModeButton: View {
     }
 }
 
+private struct SymmetryLiquidGlassModifier<S: InsettableShape>: ViewModifier {
+    let selected: Bool
+    let isActiveAccent: Bool
+    let hovered: Bool
+    let reduceTransparency: Bool
+    let shape: S
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if reduceTransparency {
+            content
+                .background(
+                    isActiveAccent ? Theme.accent
+                    : (selected ? Theme.surfaceHover : (hovered ? Theme.surfaceHover : Theme.surfaceElevated)),
+                    in: shape
+                )
+                .overlay(
+                    shape.strokeBorder(
+                        isActiveAccent ? Color.white.opacity(0.28)
+                        : (selected ? Theme.lineHover : Theme.hairline),
+                        lineWidth: 0.75
+                    )
+                )
+        } else if #available(macOS 26.0, *) {
+            let tint: Color = isActiveAccent
+                ? Theme.accent.opacity(0.62)
+                : (selected ? Theme.surfaceHover : (hovered ? Theme.surfaceSubtle : Color.clear))
+            content
+                .background(isActiveAccent ? Theme.accent.opacity(0.55) : Color.clear, in: shape)
+                .glassEffect(
+                    tint == .clear ? .regular.interactive() : .regular.tint(tint).interactive(),
+                    in: shape
+                )
+                .overlay(
+                    shape.strokeBorder(
+                        isActiveAccent ? Color.white.opacity(0.32)
+                        : (selected ? Theme.lineStrong : Theme.hairline),
+                        lineWidth: 0.75
+                    )
+                )
+        } else {
+            content
+                .background(.ultraThinMaterial, in: shape)
+                .background(
+                    isActiveAccent ? Theme.accent.opacity(0.75)
+                    : (selected ? Theme.surfaceHover : (hovered ? Theme.surfaceSubtle : Color.clear)),
+                    in: shape
+                )
+                .overlay(
+                    shape.strokeBorder(
+                        isActiveAccent ? Color.white.opacity(0.30)
+                        : (selected ? Theme.lineStrong : Theme.hairline),
+                        lineWidth: 0.75
+                    )
+                )
+        }
+    }
+}
+
 private struct CountPresetPill: View {
     let count: Int
     let selected: Bool
     let action: () -> Void
     @State private var hovered = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         Button(action: action) {
             Text("\(count)")
                 .font(.system(size: 11, weight: selected ? .semibold : .medium).monospacedDigit())
-                .foregroundStyle(selected ? Color.black.opacity(0.92) : (hovered ? .primary : .secondary))
+                .foregroundStyle(selected ? Color.white : (hovered ? .primary : .secondary))
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 4)
-                .background(
-                    selected ? Theme.accent : (hovered ? Theme.surfaceHover : Theme.surfaceElevated),
-                    in: Capsule()
-                )
-                .overlay(Capsule().strokeBorder(selected ? Color.clear : Theme.hairlineSubtle, lineWidth: 0.75))
+                .padding(.vertical, 5)
+                .modifier(SymmetryLiquidGlassModifier(
+                    selected: selected,
+                    isActiveAccent: selected,
+                    hovered: hovered,
+                    reduceTransparency: reduceTransparency,
+                    shape: Capsule()
+                ))
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)

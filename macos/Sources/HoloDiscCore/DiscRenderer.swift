@@ -173,9 +173,31 @@ public final class DiscRenderer {
     let meshPipeline: MTLRenderPipelineState
     let depthState: MTLDepthStencilState
     let sampler: MTLSamplerState
+    private struct GPUMeshSlot {
+        var positionBuffer: MTLBuffer
+        var indexBuffer: MTLBuffer
+        var indexCount: Int
+    }
+
+    private final class GPULayerRing {
+        var identity: MultiviewProjector.PlacedMeshIdentity
+        var slots: [GPUMeshSlot]
+        var cursor: Int = 0
+        var activeSlot: GPUMeshSlot { slots[cursor] }
+
+        init(identity: MultiviewProjector.PlacedMeshIdentity, firstSlot: GPUMeshSlot) {
+            self.identity = identity
+            self.slots = [firstSlot]
+        }
+    }
+
     private(set) var fieldTexture: MTLTexture
-    private var meshBuffer: MTLBuffer?
-    private var meshVertexCount = 0
+    private var fieldTextureRing: [MTLTexture] = []
+    private var fieldTextureCursor = 0
+    private var activeMeshSlots: [GPUMeshSlot] = []
+    private var singleMeshRing: [GPUMeshSlot] = []
+    private var singleMeshCursor = 0
+    private var cachedLayerRings: [UUID: GPULayerRing] = [:]
     private var fieldRange = SIMD2<Float>(Float(BD.innerRadiusMm), Float(BD.outerRadiusMm))
     private var mediaBand: SIMD2<Float>?
     public var settings = DiscRenderSettings()
@@ -251,28 +273,146 @@ public final class DiscRenderer {
     }
 
     public func updateField(_ field: HologramField) {
-        if let texture = try? Self.makeFieldTexture(device: device, field: field) { fieldTexture = texture }
+        let w = field.angularBins, h = field.radialBins
+        if fieldTextureRing.first?.width != w || fieldTextureRing.first?.height != h {
+            fieldTextureRing.removeAll(keepingCapacity: true)
+            fieldTextureCursor = 0
+        }
+        if fieldTextureRing.count < 3 {
+            if let texture = try? Self.makeFieldTexture(device: device, field: field) {
+                fieldTextureRing.append(texture)
+                fieldTextureCursor = fieldTextureRing.count - 1
+                fieldTexture = texture
+            }
+        } else {
+            fieldTextureCursor = (fieldTextureCursor + 1) % fieldTextureRing.count
+            let target = fieldTextureRing[fieldTextureCursor]
+            let bytes = field.textureRGBA()
+            bytes.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                target.replace(region: MTLRegionMake2D(0, 0, w, h),
+                               mipmapLevel: 0, withBytes: base, bytesPerRow: w * 4)
+            }
+            fieldTexture = target
+        }
         fieldRange = SIMD2(Float(field.rMinMm), Float(field.rMaxMm))
         mediaBand = field.mediaDesignBand.map { SIMD2(Float($0.lowerBound), Float($0.upperBound)) }
     }
 
-    /// Upload overlay geometry (disc mm) as a non-indexed triangle list.
+    private func uploadIndexedMesh(_ mesh: TriangleMesh, reusing existing: GPUMeshSlot? = nil) -> GPUMeshSlot? {
+        guard !mesh.isEmpty, !mesh.positions.isEmpty, !mesh.indices.isEmpty else { return nil }
+        let posBytes = mesh.positions.count * MemoryLayout<SIMD3<Float>>.stride
+        let idxBytes = mesh.indices.count * MemoryLayout<UInt32>.stride
+
+        let posBuffer: MTLBuffer
+        if let existing, existing.positionBuffer.length >= posBytes {
+            posBuffer = existing.positionBuffer
+            mesh.positions.withUnsafeBytes { raw in
+                if let src = raw.baseAddress {
+                    memcpy(posBuffer.contents(), src, posBytes)
+                }
+            }
+        } else {
+            let allocBytes = max(posBytes, 256)
+            guard let buf = device.makeBuffer(length: allocBytes, options: .storageModeShared) else { return nil }
+            mesh.positions.withUnsafeBytes { raw in
+                if let src = raw.baseAddress {
+                    memcpy(buf.contents(), src, posBytes)
+                }
+            }
+            posBuffer = buf
+        }
+
+        let idxBuffer: MTLBuffer
+        if let existing, existing.indexBuffer.length >= idxBytes {
+            idxBuffer = existing.indexBuffer
+            mesh.indices.withUnsafeBytes { raw in
+                if let src = raw.baseAddress {
+                    memcpy(idxBuffer.contents(), src, idxBytes)
+                }
+            }
+        } else {
+            let allocBytes = max(idxBytes, 256)
+            guard let buf = device.makeBuffer(length: allocBytes, options: .storageModeShared) else { return nil }
+            mesh.indices.withUnsafeBytes { raw in
+                if let src = raw.baseAddress {
+                    memcpy(buf.contents(), src, idxBytes)
+                }
+            }
+            idxBuffer = buf
+        }
+
+        return GPUMeshSlot(positionBuffer: posBuffer, indexBuffer: idxBuffer, indexCount: mesh.indices.count)
+    }
+
+    /// Upload overlay geometry (disc mm) as an indexed triangle mesh via direct `memcpy`
+    /// into a triple-buffered GPU ring (zero per-vertex Swift array unpacking, tear-free).
     public func updateMesh(_ mesh: TriangleMesh) {
         guard !mesh.isEmpty else {
-            meshBuffer = nil
-            meshVertexCount = 0
+            activeMeshSlots = []
             return
         }
-        var vertices: [Float] = []
-        vertices.reserveCapacity(mesh.indices.count * 6)
-        for i in mesh.indices {
-            let p = mesh.positions[Int(i)]
-            let n = Int(i) < mesh.normals.count ? mesh.normals[Int(i)] : SIMD3(0, 0, 1)
-            vertices += [p.x, p.y, p.z, n.x, n.y, n.z]
+        let slot: GPUMeshSlot?
+        if singleMeshRing.count < 3 {
+            slot = uploadIndexedMesh(mesh, reusing: nil)
+            if let slot {
+                singleMeshRing.append(slot)
+                singleMeshCursor = singleMeshRing.count - 1
+            }
+        } else {
+            singleMeshCursor = (singleMeshCursor + 1) % singleMeshRing.count
+            slot = uploadIndexedMesh(mesh, reusing: singleMeshRing[singleMeshCursor])
+            if let slot { singleMeshRing[singleMeshCursor] = slot }
         }
-        meshBuffer = device.makeBuffer(bytes: vertices, length: vertices.count * MemoryLayout<Float>.stride,
-                                       options: .storageModeShared)
-        meshVertexCount = mesh.indices.count
+        activeMeshSlots = slot.map { [$0] } ?? []
+    }
+
+    /// Upload per-layer overlay meshes with GPU buffer caching: unchanged layers reuse their
+    /// existing `MTLBuffer`s with zero copy, and moved layers rotate through a 3-slot ring.
+    public func updateLayerMeshes(_ layers: [MultiviewProjector.PlacedLayerMesh]) {
+        guard !layers.isEmpty else {
+            cachedLayerRings.removeAll(keepingCapacity: true)
+            activeMeshSlots = []
+            return
+        }
+        var nextCache: [UUID: GPULayerRing] = [:]
+        nextCache.reserveCapacity(layers.count)
+        var slots: [GPUMeshSlot] = []
+        slots.reserveCapacity(layers.count)
+        for entry in layers {
+            guard !entry.mesh.isEmpty else { continue }
+            if let ring = cachedLayerRings[entry.layerID] {
+                if ring.identity == entry.identity {
+                    nextCache[entry.layerID] = ring
+                    slots.append(ring.activeSlot)
+                    continue
+                }
+                if ring.slots.count < 3 {
+                    if let uploaded = uploadIndexedMesh(entry.mesh, reusing: nil) {
+                        ring.slots.append(uploaded)
+                        ring.cursor = ring.slots.count - 1
+                        ring.identity = entry.identity
+                        nextCache[entry.layerID] = ring
+                        slots.append(uploaded)
+                    }
+                } else {
+                    let nextCursor = (ring.cursor + 1) % ring.slots.count
+                    if let uploaded = uploadIndexedMesh(entry.mesh, reusing: ring.slots[nextCursor]) {
+                        ring.slots[nextCursor] = uploaded
+                        ring.cursor = nextCursor
+                        ring.identity = entry.identity
+                        nextCache[entry.layerID] = ring
+                        slots.append(uploaded)
+                    }
+                }
+            } else if let uploaded = uploadIndexedMesh(entry.mesh, reusing: nil) {
+                let ring = GPULayerRing(identity: entry.identity, firstSlot: uploaded)
+                nextCache[entry.layerID] = ring
+                slots.append(uploaded)
+            }
+        }
+        cachedLayerRings = nextCache
+        activeMeshSlots = slots
     }
 
     func uniforms(aspect: Float) -> DiscUniforms {
@@ -300,12 +440,15 @@ public final class DiscRenderer {
         encoder.setFragmentTexture(fieldTexture, index: 0)
         encoder.setFragmentSamplerState(sampler, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
-        if settings.showOverlay, let meshBuffer, meshVertexCount > 0 {
+        if settings.showOverlay, !activeMeshSlots.isEmpty {
             encoder.setRenderPipelineState(meshPipeline)
-            encoder.setVertexBuffer(meshBuffer, offset: 0, index: 0)
             encoder.setVertexBytes(&u, length: MemoryLayout<DiscUniforms>.stride, index: 1)
             encoder.setFragmentBytes(&u, length: MemoryLayout<DiscUniforms>.stride, index: 1)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: meshVertexCount)
+            for slot in activeMeshSlots {
+                encoder.setVertexBuffer(slot.positionBuffer, offset: 0, index: 0)
+                encoder.drawIndexedPrimitives(type: .triangle, indexCount: slot.indexCount, indexType: .uint32,
+                                              indexBuffer: slot.indexBuffer, indexBufferOffset: 0)
+            }
         }
     }
 

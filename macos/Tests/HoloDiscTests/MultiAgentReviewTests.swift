@@ -219,8 +219,14 @@ struct MultiAgentReviewTests {
         #expect(claudeCall?.arguments.contains("opus") == true)
 
         let agyCall = runner.calls.first { $0.executablePath.hasSuffix("/agy") }
-        #expect(agyCall?.arguments.contains("--print") == true)
-        #expect(agyCall?.arguments.contains("--add-dir") == true)
+        let agyArgs = agyCall?.arguments ?? []
+        let printIdx = agyArgs.firstIndex(of: "--print")
+        #expect(printIdx != nil)
+        if let printIdx {
+            #expect(printIdx + 1 == agyArgs.count - 1, "`--print` must immediately precede the prompt argument")
+            #expect(!agyArgs[printIdx + 1].hasPrefix("-"))
+        }
+        #expect(agyArgs.contains("--add-dir"))
     }
 
     @Test("DiscDesignAgentClient can route planning turns through a connected subscription CLI")

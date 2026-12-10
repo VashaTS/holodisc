@@ -1,0 +1,46 @@
+name: Bug report
+description: Report a bug in HoloDisc (UI, Metal preview, hologram generation, or BD-R burning)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the issue and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open HoloDisc
+        2. ...
+    validations:
+      required: true
+
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version & Mac model
+      placeholder: "macOS 15.4, MacBook Pro M4"
+    validations:
+      required: true
+
+  - type: input
+    id: hardware
+    attributes:
+      label: Optical drive & BD-R Media ID (if burn-related)
+      placeholder: "LG WP50NB40 · CMCMAG BA5 (leave blank if UI-only)"
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: hygiene
+    attributes:
+      label: Privacy check
+      options:
+        - label: I removed any personal API keys or tokens from logs and screenshots.
+          required: true

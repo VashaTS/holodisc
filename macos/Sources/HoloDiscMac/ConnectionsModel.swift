@@ -78,7 +78,7 @@ final class MeshyStudio {
     var modelType: MeshyModelType = .standard
     var refineWithPBR = false
     var imageURL: URL?
-    var includeOnDisc = true
+    var includeOnDisc = false
     private(set) var phase: Phase = .idle
     private(set) var stage = ""
     private(set) var thumbnail: URL?
@@ -379,7 +379,7 @@ final class DepthStudio {
         if gatewayCredentialSource != .missing {
             return "AI Gateway · \(gatewayCredentialSource.label)"
         }
-        return "AI Gateway / Gemini resolves on first use"
+        return "API key in Settings"
     }
 
     /// Prompt → Vercel AI Gateway / Gemini image → depth map.
@@ -515,6 +515,20 @@ final class DepthStudio {
                 }
             }
         }
+    }
+
+    /// Clear the current photo and its estimated depth/relief state so the user can drop a fresh image.
+    func clearPhoto() {
+        task?.cancel()
+        runID &+= 1
+        showDepth(nil, normalMap: nil, normalPreviewData: nil, backend: nil, variant: nil, asset: nil, note: nil)
+        sourceCG = nil
+        sourcePNG = nil
+        sourcePrompt = ""
+        sourceImageModel = nil
+        sourceName = nil
+        sourceImage = nil
+        phase = .idle
     }
 
     /// The run has its picture: it replaces whatever was on screen.

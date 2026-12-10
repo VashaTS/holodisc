@@ -100,7 +100,7 @@ struct BurnSheetView: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 14)
         }
-        .frame(minWidth: 560, idealWidth: 600, minHeight: 440, idealHeight: 515, maxHeight: 740)
+        .frame(minWidth: 560, idealWidth: 600, minHeight: 500, idealHeight: 620, maxHeight: 760)
         .overlay {
             if confettiTrigger > 0 {
                 ConfettiCannonView(trigger: confettiTrigger)
@@ -207,15 +207,29 @@ struct BurnSheetView: View {
                     .strokeBorder(Theme.warn.opacity(0.35), lineWidth: 0.75))
             }
         } else {
-            let issue = model.driveProbeError
+            let rawIssue = model.driveProbeError
                 ?? model.driveProbe?.notReadyReason.map { "\(drive.displayName): \($0)" }
-                ?? "Insert a blank 25 GB single-layer BD-R disc into \(drive.displayName)."
+            let issue = Self.humanReadableProbeIssue(rawIssue, driveName: drive.displayName)
             NativeBanner(
                 text: issue,
                 symbol: "exclamationmark.triangle.fill",
                 tone: .warn
             )
         }
+    }
+
+    private static func humanReadableProbeIssue(_ raw: String?, driveName: String) -> String {
+        guard let raw, !raw.isEmpty else {
+            return "Insert a blank 25 GB single-layer BD-R disc into \(driveName)."
+        }
+        let lower = raw.lowercased()
+        if lower.contains("medium not present") || lower.contains("no medium") {
+            return "No blank disc in \(driveName) — insert a blank 25 GB BD-R to burn."
+        }
+        if lower.contains("becoming ready") || lower.contains("in process of becoming ready") {
+            return "\(driveName) is spinning up the disc — wait a moment and click Refresh."
+        }
+        return raw
     }
 
     private var drivePickerRow: some View {

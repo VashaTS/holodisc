@@ -512,6 +512,7 @@ public struct AgentSubscriptionManager: Sendable {
         additionalReadableDir: URL? = nil,
         jsonSchema: String? = nil,
         modelOverride: String? = nil,
+        effort: String? = nil,
         timeoutSeconds: Double = 150
     ) async throws -> String {
         guard let execPath = resolveExecutable(for: provider) else {
@@ -564,8 +565,9 @@ public struct AgentSubscriptionManager: Sendable {
             args.append(prompt)
 
         case .antigravity:
-            args = ["--print", "--output-format", "text", "--disable-slash-commands"]
+            args = ["--output-format", "text", "--disable-slash-commands"]
             if !model.isEmpty { args += ["--model", model] }
+            if let effort, !effort.isEmpty { args += ["--effort", effort] }
             if let jsonSchema {
                 let schemaURL = scratchDir.appending(path: "schema.json")
                 try jsonSchema.write(to: schemaURL, atomically: true, encoding: .utf8)
@@ -580,7 +582,9 @@ public struct AgentSubscriptionManager: Sendable {
             for dir in readableDirs {
                 args += ["--add-dir", dir]
             }
-            args.append(prompt)
+            // In `agy`, `--print` takes the prompt as its argument value; placing flags after `--print`
+            // causes `--print` to consume the next flag (e.g. `--output-format`) as the prompt.
+            args += ["--print", prompt]
         }
 
         let output = try await runner.run(

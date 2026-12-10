@@ -1,13 +1,29 @@
 import Foundation
 import simd
 
-/// The eight one-click parametric 3-D shapes of the Design dock. Every shape
-/// is a closed, normalised ([-1, 1]) `TriangleMesh` lying in the local layer
-/// frame (+X reads left → right, +Y radially outward, +Z height).
+/// One-click parametric 3-D shapes of the Design dock (standard emblems + all five
+/// Platonic solids). Every shape is a closed, normalised ([-1, 1]) `TriangleMesh` lying
+/// in the local layer frame (+X reads left → right, +Y radially outward, +Z height).
 public enum ParametricShape: String, Sendable, Codable, CaseIterable, Identifiable {
     case star, heart, crescent, saturn, crystal, torus, lightningBolt, sealRing
+    case tetrahedron, cube, octahedron, dodecahedron, icosahedron
 
     public var id: String { rawValue }
+
+    public var isPlatonicSolid: Bool {
+        switch self {
+        case .tetrahedron, .cube, .octahedron, .dodecahedron, .icosahedron: true
+        default: false
+        }
+    }
+
+    public static var standardShapes: [ParametricShape] {
+        allCases.filter { !$0.isPlatonicSolid }
+    }
+
+    public static var platonicSolids: [ParametricShape] {
+        allCases.filter(\.isPlatonicSolid)
+    }
 
     public var label: String {
         switch self {
@@ -19,6 +35,11 @@ public enum ParametricShape: String, Sendable, Codable, CaseIterable, Identifiab
         case .torus: "Torus"
         case .lightningBolt: "Lightning Bolt"
         case .sealRing: "Seal Ring"
+        case .tetrahedron: "Tetrahedron"
+        case .cube: "Cube"
+        case .octahedron: "Octahedron"
+        case .dodecahedron: "Dodecahedron"
+        case .icosahedron: "Icosahedron"
         }
     }
 
@@ -33,6 +54,11 @@ public enum ParametricShape: String, Sendable, Codable, CaseIterable, Identifiab
         case .torus: "circle.circle"
         case .lightningBolt: "bolt.fill"
         case .sealRing: "seal.fill"
+        case .tetrahedron: "pyramid"
+        case .cube: "cube"
+        case .octahedron: "rhombus"
+        case .dodecahedron: "pentagon"
+        case .icosahedron: "hexagon"
         }
     }
 
@@ -46,10 +72,15 @@ public enum ParametricShape: String, Sendable, Codable, CaseIterable, Identifiab
         case .torus: ProceduralMeshes.torus()
         case .lightningBolt: ShapeLibrary.lightningBolt()
         case .sealRing: ShapeLibrary.sealRing()
+        case .tetrahedron: ShapeLibrary.tetrahedron()
+        case .cube: ShapeLibrary.cube()
+        case .octahedron: ShapeLibrary.octahedron()
+        case .dodecahedron: ShapeLibrary.dodecahedron()
+        case .icosahedron: ShapeLibrary.icosahedron()
         }
     }
 
-    /// Lenient lookup for curator / template names ("Lightning Bolt", "bolt", "seal"…).
+    /// Lenient lookup for curator / template names ("Lightning Bolt", "bolt", "icosahedron"…).
     public static func named(_ raw: String) -> ParametricShape? {
         let key = raw.lowercased().filter(\.isLetter)
         if let exact = allCases.first(where: { $0.rawValue.lowercased() == key || $0.label.lowercased().filter(\.isLetter) == key }) {
@@ -59,7 +90,8 @@ public enum ParametricShape: String, Sendable, Codable, CaseIterable, Identifiab
             ("bolt", .lightningBolt), ("lightning", .lightningBolt), ("moon", .crescent), ("planet", .saturn),
             ("saturn", .saturn), ("ring", .sealRing), ("seal", .sealRing), ("badge", .sealRing), ("gem", .crystal),
             ("diamond", .crystal), ("crystal", .crystal), ("donut", .torus), ("torus", .torus), ("heart", .heart),
-            ("star", .star),
+            ("star", .star), ("tetra", .tetrahedron), ("pyramid", .tetrahedron), ("box", .cube), ("hexahedron", .cube),
+            ("cube", .cube), ("octa", .octahedron), ("dodeca", .dodecahedron), ("icosa", .icosahedron),
         ]
         return aliases.first { key.contains($0.0) }?.1
     }
@@ -121,6 +153,157 @@ public enum ShapeLibrary {
 
     public static func lightningBolt(depth: Float = 0.3) -> TriangleMesh {
         extrude(lightningBoltOutline(), halfDepth: depth / 2).normalized()
+    }
+
+    // MARK: Platonic Solids
+
+    /// Regular tetrahedron (apex toward +Z, flat-subdivided to 16 watertight triangles).
+    public static func tetrahedron() -> TriangleMesh {
+        let s89 = sqrt(Float(8.0 / 9.0))
+        let s29 = sqrt(Float(2.0 / 9.0))
+        let s23 = sqrt(Float(2.0 / 3.0))
+        let verts: [SIMD3<Float>] = [
+            SIMD3(0, 0, 1),
+            SIMD3(s89, 0, -1.0 / 3.0),
+            SIMD3(-s29, s23, -1.0 / 3.0),
+            SIMD3(-s29, -s23, -1.0 / 3.0),
+        ]
+        let faces: [[Int]] = [
+            [0, 1, 2],
+            [0, 2, 3],
+            [0, 3, 1],
+            [1, 3, 2],
+        ]
+        return subdivideFlatWatertight(convexPolyhedron(vertices: verts, faces: faces)).normalized()
+    }
+
+    /// Regular hexahedron / cube (6 square faces → 12 watertight triangles).
+    public static func cube() -> TriangleMesh {
+        let verts: [SIMD3<Float>] = [
+            SIMD3(-1, -1, -1), SIMD3(1, -1, -1), SIMD3(1, 1, -1), SIMD3(-1, 1, -1),
+            SIMD3(-1, -1, 1), SIMD3(1, -1, 1), SIMD3(1, 1, 1), SIMD3(-1, 1, 1),
+        ]
+        let faces: [[Int]] = [
+            [4, 5, 6, 7], // +Z
+            [0, 3, 2, 1], // -Z
+            [1, 2, 6, 5], // +X
+            [0, 4, 7, 3], // -X
+            [3, 7, 6, 2], // +Y
+            [0, 1, 5, 4], // -Y
+        ]
+        return convexPolyhedron(vertices: verts, faces: faces).normalized()
+    }
+
+    /// Regular octahedron (apex toward +Z, flat-subdivided to 32 watertight triangles).
+    public static func octahedron() -> TriangleMesh {
+        let verts: [SIMD3<Float>] = [
+            SIMD3(1, 0, 0), SIMD3(-1, 0, 0),
+            SIMD3(0, 1, 0), SIMD3(0, -1, 0),
+            SIMD3(0, 0, 1), SIMD3(0, 0, -1),
+        ]
+        let faces: [[Int]] = [
+            [4, 0, 2], [4, 2, 1], [4, 1, 3], [4, 3, 0],
+            [5, 2, 0], [5, 1, 2], [5, 3, 1], [5, 0, 3],
+        ]
+        return subdivideFlatWatertight(convexPolyhedron(vertices: verts, faces: faces)).normalized()
+    }
+
+    /// Regular dodecahedron (12 regular pentagonal faces → 36 watertight triangles),
+    /// constructed as the exact dual of the icosahedron (20 face centroids, 12 vertex rings).
+    public static func dodecahedron() -> TriangleMesh {
+        let icoVerts = icosahedronVertices()
+        let icoFaces = icosahedronFaces()
+        // Each icosahedron face centroid is a vertex of the dual dodecahedron.
+        let verts: [SIMD3<Float>] = icoFaces.map { face in
+            (icoVerts[face[0]] + icoVerts[face[1]] + icoVerts[face[2]]) / 3.0
+        }
+        // Each icosahedron vertex defines one pentagonal face from its 5 incident triangles.
+        var faces: [[Int]] = []
+        faces.reserveCapacity(icoVerts.count)
+        for (vIdx, nRaw) in icoVerts.enumerated() {
+            let incident = icoFaces.indices.filter { icoFaces[$0].contains(vIdx) }
+            let n = simd_normalize(nRaw)
+            let ref = abs(n.z) < 0.9 ? SIMD3<Float>(0, 0, 1) : SIMD3<Float>(1, 0, 0)
+            let u = simd_normalize(simd_cross(ref, n))
+            let v = simd_cross(n, u)
+            let ordered = incident.sorted { a, b in
+                let pa = verts[a], pb = verts[b]
+                return atan2(simd_dot(pa, v), simd_dot(pa, u)) < atan2(simd_dot(pb, v), simd_dot(pb, u))
+            }
+            faces.append(ordered)
+        }
+        return convexPolyhedron(vertices: verts, faces: faces).normalized()
+    }
+
+    /// Regular icosahedron (20 equilateral triangular faces → 20 watertight triangles).
+    public static func icosahedron() -> TriangleMesh {
+        convexPolyhedron(vertices: icosahedronVertices(), faces: icosahedronFaces()).normalized()
+    }
+
+    private static func icosahedronFaces() -> [[Int]] {
+        [
+            [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11],
+            [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+            [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
+            [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+        ]
+    }
+
+    private static func icosahedronVertices() -> [SIMD3<Float>] {
+        let phi: Float = (1 + sqrt(5)) * 0.5
+        return [
+            SIMD3(-1, phi, 0), SIMD3(1, phi, 0), SIMD3(-1, -phi, 0), SIMD3(1, -phi, 0),
+            SIMD3(0, -1, phi), SIMD3(0, 1, phi), SIMD3(0, -1, -phi), SIMD3(0, 1, -phi),
+            SIMD3(phi, 0, -1), SIMD3(phi, 0, 1), SIMD3(-phi, 0, -1), SIMD3(-phi, 0, 1),
+        ]
+    }
+
+    /// Triangulates a convex polyhedron with shared vertices and guaranteed outward CCW winding.
+    private static func convexPolyhedron(vertices: [SIMD3<Float>], faces: [[Int]]) -> TriangleMesh {
+        var indices: [UInt32] = []
+        for face in faces where face.count >= 3 {
+            var ordered = face
+            let centroid = ordered.reduce(SIMD3<Float>.zero) { $0 + vertices[$1] } / Float(ordered.count)
+            let p0 = vertices[ordered[0]], p1 = vertices[ordered[1]], p2 = vertices[ordered[2]]
+            if simd_dot(simd_cross(p1 - p0, p2 - p0), centroid) < 0 {
+                ordered.reverse()
+            }
+            for k in 1..<(ordered.count - 1) {
+                indices.append(UInt32(ordered[0]))
+                indices.append(UInt32(ordered[k]))
+                indices.append(UInt32(ordered[k + 1]))
+            }
+        }
+        return TriangleMesh(positions: vertices, indices: indices)
+    }
+
+    /// Splits every triangle into 4 coplanar sub-triangles while keeping shared-edge watertight topology.
+    private static func subdivideFlatWatertight(_ mesh: TriangleMesh) -> TriangleMesh {
+        var positions = mesh.positions
+        var midpointCache: [UInt64: UInt32] = [:]
+        func midpoint(_ a: UInt32, _ b: UInt32) -> UInt32 {
+            let key = a < b ? (UInt64(a) << 32 | UInt64(b)) : (UInt64(b) << 32 | UInt64(a))
+            if let existing = midpointCache[key] { return existing }
+            let idx = UInt32(positions.count)
+            positions.append((positions[Int(a)] + positions[Int(b)]) * 0.5)
+            midpointCache[key] = idx
+            return idx
+        }
+        var nextIndices: [UInt32] = []
+        nextIndices.reserveCapacity(mesh.indices.count * 4)
+        var t = 0
+        while t + 2 < mesh.indices.count {
+            let a = mesh.indices[t], b = mesh.indices[t + 1], c = mesh.indices[t + 2]
+            let ab = midpoint(a, b), bc = midpoint(b, c), ca = midpoint(c, a)
+            nextIndices.append(contentsOf: [
+                a, ab, ca,
+                ab, b, bc,
+                ca, bc, c,
+                ab, bc, ca,
+            ])
+            t += 3
+        }
+        return TriangleMesh(positions: positions, indices: nextIndices)
     }
 
     /// Watertight rectangular prism in local layer coordinates (for diagnostic

@@ -166,11 +166,6 @@ fragment float4 disc_fragment(DiscOut in [[stage_in]],
     return float4(pow(clamp(color, 0.0, 1.0), float3(1.0 / 2.2)), 1.0);
 }
 
-struct MeshIn {
-    packed_float3 position;
-    packed_float3 normal;
-};
-
 struct MeshOut {
     float4 position [[position]];
     float3 world;
@@ -178,9 +173,9 @@ struct MeshOut {
 };
 
 vertex MeshOut mesh_vertex(uint vid [[vertex_id]],
-                           const device MeshIn *vertices [[buffer(0)]],
+                           const device float3 *positions [[buffer(0)]],
                            constant DiscUniforms &u [[buffer(1)]]) {
-    float3 p = float3(vertices[vid].position);
+    float3 p = positions[vid];
     float4 world = u.discModel * float4(p.x, p.y, p.z + u.media.w, 1.0);
     MeshOut o;
     o.position = u.viewProj * world;

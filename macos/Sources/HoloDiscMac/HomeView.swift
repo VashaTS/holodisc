@@ -1,0 +1,519 @@
+import AppKit
+import HoloDiscCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+enum HomeViewMode: String, CaseIterable, Identifiable {
+    case grid
+    case list
+
+    var id: String { rawValue }
+    var symbol: String { self == .grid ? "square.grid.2x2" : "list.bullet" }
+    var label: String { self == .grid ? "Grid View" : "List View" }
+}
+
+/// Minimal starting Home menu showing live 3D Metal disc thumbnail previews
+/// for saved `.holodisc` projects in Grid or List mode, plus Open and New Disc actions.
+struct HomeView: View {
+    @Bindable var model: StudioModel
+    @State private var thumbnails = ProjectThumbnailStore.shared
+    @State private var hoveredID: String?
+    @State private var confirmingRemoveID: String?
+    @State private var isDropTargeted = false
+    @AppStorage("HoloDisc.homeViewMode.v1") private var viewMode: HomeViewMode = .grid
+
+    private static let relativeDateFormatter: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter()
+        f.unitsStyle = .short
+        return f
+    }()
+
+    private let gridColumns = [
+        GridItem(.adaptive(minimum: 200, maximum: 240), spacing: 16)
+    ]
+
+    var body: some View {
+        ZStack {
+            Theme.homeCanvas
+                .ignoresSafeArea()
+
+            VStack(alignment: .leading, spacing: 26) {
+                headerRow
+                projectGridSection
+            }
+            .frame(maxWidth: 780, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.horizontal, 36)
+            .padding(.top, 52)
+            .padding(.bottom, 32)
+
+            if isDropTargeted {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Theme.accent, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                    .background(Theme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .padding(20)
+                    .allowsHitTesting(false)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear {
+            model.refreshSavedProjects()
+            thumbnails.prefetch(model.savedProjects)
+        }
+        .onChange(of: model.savedProjects) { _, entries in
+            thumbnails.prefetch(entries)
+            if let id = confirmingRemoveID, !entries.contains(where: { $0.id == id }) {
+                confirmingRemoveID = nil
+            }
+        }
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+            handleDroppedProviders(providers)
+        }
+    }
+
+    // MARK: - Header
+
+    private var headerRow: some View {
+        HStack(spacing: 12) {
+            Text("HoloDisc")
+                .font(.system(size: 26, weight: .semibold))
+                .foregroundStyle(.primary)
+
+            Spacer()
+
+            if !model.savedProjects.isEmpty {
+                Picker("Layout", selection: $viewMode) {
+                    ForEach(HomeViewMode.allCases) { mode in
+                        Image(systemName: mode.symbol)
+                            .accessibilityLabel(mode.label)
+                            .tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.large)
+                .frame(width: 78)
+                .help("Switch between Grid and List view")
+            }
+
+            Button {
+                model.openProject()
+            } label: {
+                Text("Open…")
+                    .font(.system(size: 13, weight: .medium))
+                    .padding(.horizontal, 6)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .help("Open a .holodisc project from Finder (⌘O)")
+
+            Button {
+                model.newProject()
+            } label: {
+                Label("New Disc", systemImage: "plus")
+                    .font(.system(size: 13, weight: .semibold))
+                    .padding(.horizontal, 4)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Theme.accent)
+            .controlSize(.large)
+            .help("Create a new holographic disc (⌘N)")
+        }
+    }
+
+    // MARK: - Saved Files Thumbnail Grid
+
+    @ViewBuilder
+    private var projectGridSection: some View {
+        if model.savedProjects.isEmpty {
+            VStack(spacing: 12) {
+                Image(systemName: "opticaldisc")
+                    .font(.system(size: 32, weight: .light))
+                    .foregroundStyle(.secondary)
+                Text("No saved discs yet")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.primary)
+                Text("Start a new disc, open a .holodisc file, or drop one here.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                Button {
+                    model.showHome = false
+                } label: {
+                    Text("Continue to Studio")
+                        .font(.system(size: 13, weight: .medium))
+                        .padding(.horizontal, 10)
+                }
+                .buttonStyle(.bordered)
+                .padding(.top, 4)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.bottom, 64)
+        } else {
+            ScrollView {
+                if viewMode == .grid {
+                    LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 16) {
+                        ForEach(model.savedProjects) { entry in
+                            savedCard(entry)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                } else {
+                    LazyVStack(spacing: 6) {
+                        ForEach(model.savedProjects) { entry in
+                            savedListRow(entry)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+            .scrollIndicators(.automatic)
+        }
+    }
+
+    private func savedListRow(_ entry: SavedProjectSummary) -> some View {
+        let isHovered = hoveredID == entry.id
+        let isConfirmingRemove = confirmingRemoveID == entry.id
+        let thumb = thumbnails.thumbnail(for: entry)
+        let layers = "\(entry.layerCount) layer\(entry.layerCount == 1 ? "" : "s")"
+        let meta = entry.isAutosave ? "\(layers) · Autosave" : "\(layers) · \(entry.renderStyle.creativeLabel)"
+        let relativeDate = Self.relativeDateFormatter.localizedString(for: entry.savedAt, relativeTo: Date())
+
+        return HStack(spacing: 12) {
+            Button {
+                if isConfirmingRemove {
+                    confirmingRemoveID = nil
+                } else {
+                    model.openSavedProject(entry)
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    ZStack {
+                        Color.black.opacity(0.86)
+                        if let thumb {
+                            Image(nsImage: thumb)
+                                .resizable()
+                                .interpolation(.high)
+                                .aspectRatio(contentMode: .fit)
+                                .padding(3)
+                        } else {
+                            Image(systemName: "opticaldisc")
+                                .font(.system(size: 18, weight: .ultraLight))
+                                .foregroundStyle(.white.opacity(0.45))
+                        }
+                    }
+                    .frame(width: 44, height: 44)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Theme.hairline, lineWidth: 0.5)
+                    )
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(entry.title)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Text(meta)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 8)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isConfirmingRemove {
+                HStack(spacing: 8) {
+                    Text("Remove?")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.danger)
+                    Button("Cancel") {
+                        withAnimation(.easeOut(duration: 0.15)) {
+                            confirmingRemoveID = nil
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button("Remove", role: .destructive) {
+                        confirmingRemoveID = nil
+                        model.removeSavedProjectFromHome(entry)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Theme.danger)
+                    .controlSize(.small)
+                }
+            } else {
+                Text(relativeDate)
+                    .font(.system(size: 11.5).monospacedDigit())
+                    .foregroundStyle(Theme.textFaint)
+                    .lineLimit(1)
+
+                Menu {
+                    Button { model.openSavedProject(entry) } label: {
+                        Label("Open", systemImage: "folder")
+                    }
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([entry.url])
+                    } label: {
+                        Label("Reveal in Finder", systemImage: "arrow.up.forward.square")
+                    }
+                    Divider()
+                    Button(role: .destructive) {
+                        withAnimation(.easeOut(duration: 0.15)) {
+                            confirmingRemoveID = entry.id
+                        }
+                    } label: {
+                        DestructiveMenuLabel("Remove")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .background(isHovered ? Theme.surfaceHover : .clear, in: Circle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .opacity(isHovered ? 1 : 0)
+                .allowsHitTesting(isHovered)
+                .help("More actions")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            isHovered || isConfirmingRemove ? Theme.surfaceHover : Theme.surfaceSubtle,
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(
+                    isConfirmingRemove
+                        ? Theme.danger.opacity(0.45)
+                        : (isHovered ? Theme.lineStrong : Theme.hairlineSubtle),
+                    lineWidth: 0.75
+                )
+        )
+        .onHover { on in
+            if on { hoveredID = entry.id }
+            else if hoveredID == entry.id { hoveredID = nil }
+        }
+        .contextMenu {
+            Button { model.openSavedProject(entry) } label: {
+                Label("Open", systemImage: "folder")
+            }
+            Button {
+                NSWorkspace.shared.activateFileViewerSelecting([entry.url])
+            } label: {
+                Label("Reveal in Finder", systemImage: "arrow.up.forward.square")
+            }
+            Divider()
+            Button(role: .destructive) {
+                withAnimation(.easeOut(duration: 0.15)) {
+                    confirmingRemoveID = entry.id
+                }
+            } label: {
+                DestructiveMenuLabel("Remove")
+            }
+        }
+        .help(entry.url.path)
+    }
+
+    private func savedCard(_ entry: SavedProjectSummary) -> some View {
+        let isHovered = hoveredID == entry.id
+        let isConfirmingRemove = confirmingRemoveID == entry.id
+        let thumb = thumbnails.thumbnail(for: entry)
+        let layers = "\(entry.layerCount) layer\(entry.layerCount == 1 ? "" : "s")"
+        let meta = entry.isAutosave ? "\(layers) · Autosave" : layers
+        let relativeDate = Self.relativeDateFormatter.localizedString(for: entry.savedAt, relativeTo: Date())
+
+        return VStack(alignment: .leading, spacing: 0) {
+            ZStack(alignment: .topTrailing) {
+                Button {
+                    if isConfirmingRemove {
+                        confirmingRemoveID = nil
+                    } else {
+                        model.openSavedProject(entry)
+                    }
+                } label: {
+                    ZStack {
+                        Color.black.opacity(0.86)
+                        if let thumb {
+                            Image(nsImage: thumb)
+                                .resizable()
+                                .interpolation(.high)
+                                .aspectRatio(contentMode: .fit)
+                                .padding(10)
+                                .transition(.opacity.animation(.easeOut(duration: 0.18)))
+                        } else {
+                            Image(systemName: "opticaldisc")
+                                .font(.system(size: 34, weight: .ultraLight))
+                                .foregroundStyle(.white.opacity(0.45))
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .aspectRatio(1.18, contentMode: .fit)
+                    .clipped()
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if !isConfirmingRemove {
+                    Menu {
+                        Button { model.openSavedProject(entry) } label: {
+                            Label("Open", systemImage: "folder")
+                        }
+                        Button {
+                            NSWorkspace.shared.activateFileViewerSelecting([entry.url])
+                        } label: {
+                            Label("Reveal in Finder", systemImage: "arrow.up.forward.square")
+                        }
+                        Divider()
+                        Button(role: .destructive) {
+                            withAnimation(.easeOut(duration: 0.15)) {
+                                confirmingRemoveID = entry.id
+                            }
+                        } label: {
+                            DestructiveMenuLabel("Remove")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .frame(width: 24, height: 24)
+                            .background(Color.black.opacity(0.58), in: Circle())
+                            .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .padding(8)
+                    .opacity(isHovered ? 1 : 0)
+                    .allowsHitTesting(isHovered)
+                    .help("More actions")
+                }
+            }
+
+            Divider()
+                .opacity(0.45)
+
+            if isConfirmingRemove {
+                HStack(spacing: 8) {
+                    Text("Remove?")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.danger)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button("Cancel") {
+                        withAnimation(.easeOut(duration: 0.15)) {
+                            confirmingRemoveID = nil
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button("Remove", role: .destructive) {
+                        confirmingRemoveID = nil
+                        model.removeSavedProjectFromHome(entry)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Theme.danger)
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .frame(minHeight: 50)
+            } else {
+                Button {
+                    model.openSavedProject(entry)
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(entry.title)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        HStack(spacing: 6) {
+                            Text(meta)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text(relativeDate)
+                                .font(.system(size: 11).monospacedDigit())
+                                .foregroundStyle(Theme.textFaint)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .background(
+            isHovered || isConfirmingRemove ? Theme.surfaceHover : Theme.surfaceSubtle,
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(
+                    isConfirmingRemove
+                        ? Theme.danger.opacity(0.45)
+                        : (isHovered ? Theme.lineStrong : Theme.hairlineSubtle),
+                    lineWidth: 0.75
+                )
+        )
+        .onHover { on in
+            if on { hoveredID = entry.id }
+            else if hoveredID == entry.id { hoveredID = nil }
+        }
+        .contextMenu {
+            Button("Open") { model.openSavedProject(entry) }
+            Button("Reveal in Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([entry.url])
+            }
+            Divider()
+            Button(role: .destructive) {
+                withAnimation(.easeOut(duration: 0.15)) {
+                    confirmingRemoveID = entry.id
+                }
+            } label: {
+                DestructiveMenuLabel("Remove")
+            }
+        }
+        .help(entry.url.path)
+    }
+
+    private func handleDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
+        var accepted = false
+        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            accepted = true
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                let url: URL? = if let data = item as? Data {
+                    URL(dataRepresentation: data, relativeTo: nil)
+                } else if let direct = item as? URL {
+                    direct
+                } else {
+                    nil
+                }
+                guard let url else { return }
+                Task { @MainActor in
+                    if ProjectStore.isProjectPackage(url) {
+                        model.openProject(at: url)
+                    } else {
+                        model.showHome = false
+                        model.importFiles([url])
+                    }
+                }
+            }
+        }
+        return accepted
+    }
+}

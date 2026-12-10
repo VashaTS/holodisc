@@ -261,7 +261,11 @@ struct MetalDiscView: NSViewRepresentable {
             }
             let frame = tiltFlipbook && !model.framePreviews.isEmpty ? min(model.currentFrameIndex, model.framePreviews.count - 1) : -1
             if uploadedMeshVersion != model.meshVersion || frame != uploadedFrame || (frame >= 0 && fieldChanged) {
-                renderer.updateMesh(frame >= 0 ? model.framePreviews[frame] : model.preview)
+                if frame >= 0 {
+                    renderer.updateMesh(model.framePreviews[frame])
+                } else {
+                    renderer.updateLayerMeshes(model.placedPreviewLayers)
+                }
                 uploadedFrame = frame
             }
             uploadedMeshVersion = model.meshVersion
@@ -300,6 +304,7 @@ struct DiscCanvas: View {
                     }
                 }
             }
+            .clipped()
             .ignoresSafeArea(.container, edges: .top)
 
             // Safe-area chrome: transient toast top-left, floating studio bar bottom-center.
@@ -316,7 +321,6 @@ struct DiscCanvas: View {
 
             CanvasDropOverlay(model: model, state: dropState)
         }
-        .clipped()
     }
 
     @ViewBuilder
@@ -380,34 +384,20 @@ struct DiscCanvas: View {
 
 // MARK: - Bottom Floating Studio Bar (Design Mode)
 
-/// Minimal native Liquid Glass floating bar: Spin, Stereo Eye Preview (in 3D Stereo),
-/// quick view toggles (Guides, Snap, 3D Mesh, Studio Light), and Camera Reset.
+/// Minimal native Liquid Glass floating bar: Spin, quick view toggles
+/// (Guides, Snap, 3D Mesh, Studio Light), Camera Axis Lock, and Camera Reset.
 struct DesignStageBar: View {
     @Bindable var model: StudioModel
     @State private var showLightPopover = false
-    @State private var hoveredTooltip: String?
-
-    private var showsStereoEyes: Bool {
-        model.project.renderStyle == .stereoParallax3D && model.project.animation.mode == .static3D
-    }
-
-    private func setTooltip(_ text: String, active: Bool) {
-        if active {
-            hoveredTooltip = text
-        } else if hoveredTooltip == text {
-            hoveredTooltip = nil
-        }
-    }
 
     var body: some View {
-        let spinHelp = model.spinning ? "Pause Disc Spin (Space)" : "Spin Disc Preview (Space)"
-        let stereoHelp = "Stereo Eye Preview · Left, Center, or Right binocular angle"
-        let guidesHelp = "Ring & Clock Guides · \(model.showGuides ? "On" : "Off")"
-        let snapHelp = "Polar Snap (15° · 24/41/58 mm) · \(model.snapEnabled ? "On" : "Off")"
-        let meshHelp = "3D Guide Mesh Overlay · \(model.render.showOverlay ? "On" : "Off")"
-        let lightHelp = "Studio Lamp Angle (or Option-drag disc)"
-        let viewingHelp = "Viewing Setup · \(model.viewingPreset.label)"
-        let resetHelp = "Reset Camera View (⌘0)"
+        let spinHelp = model.spinning ? "Pause Spin" : "Spin"
+        let guidesHelp = "Guides"
+        let snapHelp = "Snap"
+        let meshHelp = "3D Mesh"
+        let lightHelp = "Light"
+        let viewingHelp = "View"
+        let resetHelp = "Reset View"
 
         HStack(spacing: 6) {
             StageIconButton(
@@ -415,33 +405,9 @@ struct DesignStageBar: View {
                 active: model.spinning,
                 prominentActive: true,
                 label: model.spinning ? "Pause Spin" : "Spin Disc",
-                help: spinHelp,
-                onHoverChange: { setTooltip(spinHelp, active: $0) }
+                help: spinHelp
             ) {
                 model.spinning.toggle()
-            }
-
-            if showsStereoEyes {
-                stageDivider
-                HStack(spacing: 6) {
-                    Image(systemName: "eyeglasses")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.75))
-                        .accessibilityHidden(true)
-                    Picker("Stereo Eye", selection: $model.stereoEyePreview) {
-                        Text("L").tag(StereoEyePreview.left)
-                        Text("Center").tag(StereoEyePreview.center)
-                        Text("R").tag(StereoEyePreview.right)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .controlSize(.small)
-                    .frame(width: 146)
-                }
-                .padding(.horizontal, 2)
-                .contentShape(Rectangle())
-                .onHover { setTooltip(stereoHelp, active: $0) }
-                .help(stereoHelp)
             }
 
             stageDivider
@@ -450,8 +416,7 @@ struct DesignStageBar: View {
                 symbol: "circle.grid.cross",
                 active: model.showGuides,
                 label: "Show Guides",
-                help: guidesHelp,
-                onHoverChange: { setTooltip(guidesHelp, active: $0) }
+                help: guidesHelp
             ) {
                 model.showGuides.toggle()
             }
@@ -460,8 +425,7 @@ struct DesignStageBar: View {
                 symbol: "dot.squareshape.split.2x2",
                 active: model.snapEnabled,
                 label: "Snap to Grid",
-                help: snapHelp,
-                onHoverChange: { setTooltip(snapHelp, active: $0) }
+                help: snapHelp
             ) {
                 model.snapEnabled.toggle()
             }
@@ -470,8 +434,7 @@ struct DesignStageBar: View {
                 symbol: "cube.transparent",
                 active: model.render.showOverlay,
                 label: "3D Guide Mesh",
-                help: meshHelp,
-                onHoverChange: { setTooltip(meshHelp, active: $0) }
+                help: meshHelp
             ) {
                 model.render.showOverlay.toggle()
             }
@@ -481,9 +444,8 @@ struct DesignStageBar: View {
                 active: showLightPopover,
                 label: "Studio Light",
                 help: lightHelp,
-                onHoverChange: { setTooltip(lightHelp, active: $0) }
+                tooltipSuppressed: showLightPopover
             ) {
-                hoveredTooltip = nil
                 showLightPopover.toggle()
             }
             .popover(isPresented: $showLightPopover, arrowEdge: .top) {
@@ -512,7 +474,7 @@ struct DesignStageBar: View {
                         .font(.system(size: 11, weight: .medium))
                         .lineLimit(1)
                 }
-                .foregroundStyle(model.viewingPreset == .benchDefault ? Color.white.opacity(0.84) : Theme.accent)
+                .foregroundStyle(model.viewingPreset == .benchDefault ? Color.primary.opacity(0.84) : Theme.accent)
                 .padding(.horizontal, 8)
                 .frame(height: 28)
                 .background(
@@ -525,19 +487,18 @@ struct DesignStageBar: View {
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
             .fixedSize()
-            .onHover { setTooltip(viewingHelp, active: $0) }
-            .help(viewingHelp)
+            .stageTooltip(viewingHelp)
+            .accessibilityLabel(viewingHelp)
 
             stageDivider
 
-            CameraAxisLockButton(model: model, onHoverChange: { setTooltip(model.cameraAxisLock.tooltip, active: $0) })
+            CameraAxisLockButton(model: model)
 
             StageIconButton(
                 symbol: "arrow.counterclockwise",
                 active: false,
                 label: "Reset Camera",
-                help: resetHelp,
-                onHoverChange: { setTooltip(resetHelp, active: $0) }
+                help: resetHelp
             ) {
                 model.resetView()
             }
@@ -545,16 +506,13 @@ struct DesignStageBar: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .glassCapsule()
-        .shadow(color: .black.opacity(0.45), radius: 20, y: 10)
-        .overlay(alignment: .top) {
-            StageTooltipPill(text: showLightPopover ? nil : hoveredTooltip)
-                .offset(y: -34)
-        }
+        .shadow(color: .black.opacity(0.22), radius: 16, y: 8)
+        .stageTooltipHost(suppressed: showLightPopover)
     }
 
     private var stageDivider: some View {
         Rectangle()
-            .fill(Color.white.opacity(0.14))
+            .fill(Theme.hairline)
             .frame(width: 1, height: 18)
             .padding(.horizontal, 2)
             .accessibilityHidden(true)
@@ -582,10 +540,10 @@ private struct StudioLightPopover: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Studio Lamp")
                 .font(Theme.sectionHeader)
-            InstrumentSlider(label: "Elevation", value: elevation, range: 5...85) {
+            InstrumentSlider(label: "Elevation", value: elevation, range: 5...85, defaultValue: 35) {
                 String(format: "%.0f°", $0)
             }
-            InstrumentSlider(label: "Azimuth", value: azimuth, range: 0...360) {
+            InstrumentSlider(label: "Azimuth", value: azimuth, range: 0...360, defaultValue: 225) {
                 String(format: "%.0f°", $0)
             }
             Text("Tip: Hold Option and drag on the disc to move the light directly.")
@@ -595,38 +553,71 @@ private struct StudioLightPopover: View {
         }
         .padding(14)
         .frame(width: 240)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
-/// Crisp floating hover tooltip rendered above the bottom studio bar so tooltips stay
-/// immediately legible over the 60 fps Metal canvas and macOS 26 Liquid Glass surfaces.
-private struct StageTooltipPill: View {
-    let text: String?
+/// Preference payload carrying the hovered control's bounds anchor so its tooltip renders
+/// outside Liquid Glass clipping while staying centered directly above that exact control.
+private struct HoveredStageTooltip: Equatable {
+    let text: String
+    let anchor: Anchor<CGRect>
+}
 
-    var body: some View {
-        Group {
-            if let text {
-                Text(text)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.95))
-                    .fixedSize()
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Color(hex: 0x11151E).opacity(0.94), in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75))
-                    .shadow(color: .black.opacity(0.55), radius: 10, y: 4)
-                    .transition(.opacity)
+private struct HoveredStageTooltipKey: PreferenceKey {
+    static let defaultValue: HoveredStageTooltip? = nil
+    static func reduce(value: inout HoveredStageTooltip?, nextValue: () -> HoveredStageTooltip?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+private struct StageTooltipTrigger: ViewModifier {
+    let text: String
+    var suppressed: Bool = false
+    @State private var hovered = false
+
+    func body(content: Content) -> some View {
+        content
+            .onHover { hovered = $0 }
+            .onDisappear { hovered = false }
+            .anchorPreference(key: HoveredStageTooltipKey.self, value: .bounds) { anchor in
+                (hovered && !suppressed) ? HoveredStageTooltip(text: text, anchor: anchor) : nil
             }
+    }
+}
+
+private extension View {
+    func stageTooltip(_ text: String, suppressed: Bool = false) -> some View {
+        modifier(StageTooltipTrigger(text: text, suppressed: suppressed))
+    }
+
+    func stageTooltipHost(suppressed: Bool = false) -> some View {
+        overlayPreferenceValue(HoveredStageTooltipKey.self) { tip in
+            GeometryReader { proxy in
+                if let tip, !suppressed {
+                    let rect = proxy[tip.anchor]
+                    Text(tip.text)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.95))
+                        .fixedSize()
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color(hex: 0x11151E).opacity(0.94), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75))
+                        .shadow(color: .black.opacity(0.55), radius: 10, y: 4)
+                        .position(x: rect.midX, y: -20)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .transaction { $0.animation = nil }
+            .allowsHitTesting(false)
         }
-        .animation(.easeOut(duration: 0.14), value: text)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 }
 
 private struct CameraAxisLockButton: View {
     @Bindable var model: StudioModel
-    var onHoverChange: ((Bool) -> Void)? = nil
     @State private var hovered = false
 
     private var isLocked: Bool { model.cameraAxisLock != .free }
@@ -647,12 +638,12 @@ private struct CameraAxisLockButton: View {
         } label: {
             Image(systemName: model.cameraAxisLock.symbol)
                 .font(.system(size: 12.5, weight: isLocked ? .semibold : .medium))
-                .foregroundStyle(isLocked ? Theme.accent : (hovered ? .white : Color.white.opacity(0.84)))
+                .foregroundStyle(isLocked ? Theme.accent : (hovered ? Color.primary : Color.primary.opacity(0.76)))
                 .frame(width: 28, height: 28)
                 .background(
                     isLocked
                         ? Theme.accent.opacity(0.18)
-                        : (hovered ? Color.white.opacity(0.08) : Color.clear),
+                        : (hovered ? Theme.surfaceHover : Color.clear),
                     in: Circle()
                 )
                 .contentShape(Circle())
@@ -661,11 +652,8 @@ private struct CameraAxisLockButton: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .onHover { isHovered in
-            hovered = isHovered
-            onHoverChange?(isHovered)
-        }
-        .help(model.cameraAxisLock.tooltip)
+        .onHover { hovered = $0 }
+        .stageTooltip(model.cameraAxisLock.tooltip)
         .accessibilityLabel(model.cameraAxisLock.tooltip)
     }
 }
@@ -676,7 +664,7 @@ private struct StageIconButton: View {
     var prominentActive = false
     let label: String
     let help: String
-    var onHoverChange: ((Bool) -> Void)? = nil
+    var tooltipSuppressed = false
     let action: () -> Void
     @State private var hovered = false
 
@@ -690,31 +678,23 @@ private struct StageIconButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .onHover { isHovered in
-            hovered = isHovered
-            onHoverChange?(isHovered)
-        }
-        .onDisappear {
-            if hovered {
-                hovered = false
-                onHoverChange?(false)
-            }
-        }
-        .help(help)
+        .onHover { hovered = $0 }
+        .onDisappear { hovered = false }
+        .stageTooltip(help, suppressed: tooltipSuppressed)
         .accessibilityLabel(label)
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private var foreground: Color {
-        if active && prominentActive { return Color.black.opacity(0.92) }
+        if active && prominentActive { return Color.white }
         if active { return Theme.accent }
-        return hovered ? Color.white.opacity(0.96) : Color.white.opacity(0.72)
+        return hovered ? Color.primary : Color.primary.opacity(0.72)
     }
 
     private var background: Color {
         if active && prominentActive { return Theme.accent }
-        if active { return Theme.accent.opacity(0.20) }
-        return hovered ? Color.white.opacity(0.12) : .clear
+        if active { return Theme.accent.opacity(0.18) }
+        return hovered ? Theme.surfaceHover : .clear
     }
 }
 
@@ -722,21 +702,12 @@ private struct StageIconButton: View {
 
 struct AnimateStageBar: View {
     @Bindable var model: StudioModel
-    @State private var hoveredTooltip: String?
-
-    private func setTooltip(_ text: String, active: Bool) {
-        if active {
-            hoveredTooltip = text
-        } else if hoveredTooltip == text {
-            hoveredTooltip = nil
-        }
-    }
 
     var body: some View {
-        let rockHelp = model.rocking ? "Pause Auto-Rock (Space)" : "Auto-Rock Disc −25° ↔ +25° (Space)"
-        let tiltHelp = "Drag to preview hologram tilt angle (−25° to +25°)"
-        let lightHelp = "Viewing light used to optimize frame separation"
-        let resetHelp = "Reset Camera View (⌘0)"
+        let rockHelp = model.rocking ? "Pause Rock" : "Auto-Rock"
+        let tiltHelp = "Tilt Angle"
+        let lightHelp = "Viewing Light"
+        let resetHelp = "Reset View"
 
         HStack(spacing: 12) {
             StageIconButton(
@@ -744,8 +715,7 @@ struct AnimateStageBar: View {
                 active: model.rocking,
                 prominentActive: true,
                 label: model.rocking ? "Pause Auto-Rock" : "Play Auto-Rock",
-                help: rockHelp,
-                onHoverChange: { setTooltip(rockHelp, active: $0) }
+                help: rockHelp
             ) {
                 model.rocking.toggle()
             }
@@ -761,24 +731,24 @@ struct AnimateStageBar: View {
                 HStack {
                     Text("−25°")
                     Spacer()
-                    Text(frameLabel).foregroundStyle(Color.white.opacity(0.92))
+                    Text(frameLabel).foregroundStyle(.primary)
                     Spacer()
                     Text("+25°")
                 }
                 .font(.system(size: 10, weight: .medium).monospacedDigit())
-                .foregroundStyle(Color.white.opacity(0.65))
+                .foregroundStyle(.secondary)
                 .frame(width: 230)
             }
-            .onHover { setTooltip(tiltHelp, active: $0) }
-            .help(tiltHelp)
+            .stageTooltip(tiltHelp)
+            .accessibilityLabel(tiltHelp)
 
             Text(String(format: "%+.0f°", model.render.tiltDeg))
                 .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                .foregroundStyle(Color.white.opacity(0.85))
+                .foregroundStyle(.primary)
                 .frame(width: 38, alignment: .trailing)
 
             Rectangle()
-                .fill(Color.white.opacity(0.14))
+                .fill(Theme.hairline)
                 .frame(width: 1, height: 22)
 
             Picker("Light", selection: $model.discAnimation.illuminant) {
@@ -788,17 +758,16 @@ struct AnimateStageBar: View {
             .labelsHidden()
             .controlSize(.small)
             .frame(width: 220)
-            .onHover { setTooltip(lightHelp, active: $0) }
-            .help(lightHelp)
+            .stageTooltip(lightHelp)
+            .accessibilityLabel(lightHelp)
 
-            CameraAxisLockButton(model: model, onHoverChange: { setTooltip(model.cameraAxisLock.tooltip, active: $0) })
+            CameraAxisLockButton(model: model)
 
             StageIconButton(
                 symbol: "arrow.counterclockwise",
                 active: false,
                 label: "Reset Camera",
-                help: resetHelp,
-                onHoverChange: { setTooltip(resetHelp, active: $0) }
+                help: resetHelp
             ) {
                 model.resetView()
             }
@@ -807,10 +776,7 @@ struct AnimateStageBar: View {
         .padding(.vertical, 8)
         .glass(18)
         .shadow(color: .black.opacity(0.45), radius: 20, y: 10)
-        .overlay(alignment: .top) {
-            StageTooltipPill(text: hoveredTooltip)
-                .offset(y: -34)
-        }
+        .stageTooltipHost()
     }
 
     private var frameLabel: String {
@@ -823,21 +789,12 @@ struct AnimateStageBar: View {
 
 struct MixtapeStageBar: View {
     @Bindable var model: StudioModel
-    @State private var hoveredTooltip: String?
     @State private var addMediaHovered = false
 
-    private func setTooltip(_ text: String, active: Bool) {
-        if active {
-            hoveredTooltip = text
-        } else if hoveredTooltip == text {
-            hoveredTooltip = nil
-        }
-    }
-
     var body: some View {
-        let spinHelp = model.spinning ? "Pause Disc Spin (Space)" : "Spin Disc Preview (Space)"
-        let addHelp = "Add playable files to the disc, or drag and drop anywhere on the canvas"
-        let resetHelp = "Reset Camera View (⌘0)"
+        let spinHelp = model.spinning ? "Pause Spin" : "Spin"
+        let addHelp = "Add Files"
+        let resetHelp = "Reset View"
         let count = model.project.mediaFiles.count
 
         HStack(spacing: 8) {
@@ -846,14 +803,13 @@ struct MixtapeStageBar: View {
                 active: model.spinning,
                 prominentActive: true,
                 label: model.spinning ? "Pause Spin" : "Spin Disc",
-                help: spinHelp,
-                onHoverChange: { setTooltip(spinHelp, active: $0) }
+                help: spinHelp
             ) {
                 model.spinning.toggle()
             }
 
             Rectangle()
-                .fill(Color.white.opacity(0.14))
+                .fill(Theme.hairline)
                 .frame(width: 1, height: 22)
 
             Button { model.chooseMedia(for: nil) } label: {
@@ -876,24 +832,21 @@ struct MixtapeStageBar: View {
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)
-            .onHover { isHovered in
-                addMediaHovered = isHovered
-                setTooltip(addHelp, active: isHovered)
-            }
-            .help(addHelp)
+            .onHover { addMediaHovered = $0 }
+            .stageTooltip(addHelp)
+            .accessibilityLabel(addHelp)
 
             Rectangle()
-                .fill(Color.white.opacity(0.14))
+                .fill(Theme.hairline)
                 .frame(width: 1, height: 22)
 
-            CameraAxisLockButton(model: model, onHoverChange: { setTooltip(model.cameraAxisLock.tooltip, active: $0) })
+            CameraAxisLockButton(model: model)
 
             StageIconButton(
                 symbol: "arrow.counterclockwise",
                 active: false,
                 label: "Reset Camera",
-                help: resetHelp,
-                onHoverChange: { setTooltip(resetHelp, active: $0) }
+                help: resetHelp
             ) {
                 model.resetView()
             }
@@ -902,10 +855,7 @@ struct MixtapeStageBar: View {
         .padding(.vertical, 7)
         .glass(18)
         .shadow(color: .black.opacity(0.45), radius: 20, y: 10)
-        .overlay(alignment: .top) {
-            StageTooltipPill(text: hoveredTooltip)
-                .offset(y: -34)
-        }
+        .stageTooltipHost()
     }
 }
 
@@ -943,8 +893,11 @@ struct CanvasDropOverlay: View {
 struct GuidesOverlay: View {
     @Bindable var model: StudioModel
     let size: CGSize
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let ringColor = colorScheme == .light ? Color.black.opacity(0.14) : Color.white.opacity(0.09)
+        let axisColor = colorScheme == .light ? Color.black.opacity(0.11) : Color.white.opacity(0.07)
         Canvas { ctx, size in
             let render = model.render
             let aspect = Float(max(size.width, 1) / max(size.height, 1))
@@ -1003,14 +956,14 @@ struct GuidesOverlay: View {
                 for ring in PolarSnap.rings {
                     let hit = snap?.ring == ring
                     ctx.stroke(circle(center: .zero, radius: ring),
-                               with: .color(hit ? Theme.accent : Color.white.opacity(0.09)),
+                               with: .color(hit ? Theme.accent : ringColor),
                                style: StrokeStyle(lineWidth: hit ? 1.5 : 0.75, dash: hit ? [] : [3, 5]))
                 }
                 for axis in PolarSnap.axes {
                     let a = axis * .pi / 180
                     let hit = snap?.axis == axis
                     ctx.stroke(polyline([SIMD2(cos(a), sin(a)) * 20, SIMD2(cos(a), sin(a)) * 59], closed: false),
-                               with: .color(hit ? Theme.accent : Color.white.opacity(0.07)),
+                               with: .color(hit ? Theme.accent : axisColor),
                                style: StrokeStyle(lineWidth: hit ? 1.5 : 0.75))
                 }
             }

@@ -221,9 +221,9 @@ struct DiscDesignAgentTests {
         }
         let report = DiscDesignEngine.apply(DiscDesignPlan(summary: "All shapes", operations: ops), to: &project)
         #expect(report.didChange)
-        #expect(project.layers.count == 8)
-        #expect(report.addedLayerIDs.count == 8)
-        #expect(report.badges.contains("+8 shapes"))
+        #expect(project.layers.count == ParametricShape.allCases.count)
+        #expect(report.addedLayerIDs.count == ParametricShape.allCases.count)
+        #expect(report.badges.contains("+\(ParametricShape.allCases.count) shapes"))
         for layer in project.layers {
             #expect(layer.kind == .model3D)
             #expect(layer.radiusMm == DiscDesignBounds.radiusMm.upperBound)

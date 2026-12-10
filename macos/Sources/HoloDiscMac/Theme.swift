@@ -6,37 +6,91 @@ import SwiftUI
 /// Optical stage uses deep obsidian depth so BD-R spectral diffraction stands out;
 /// chrome uses native macOS materials, Liquid Glass (macOS 26+), and restrained accent color.
 enum Theme {
-    // Stage & semantic colors
+    /// Dynamic color that resolves cleanly in both macOS Light Mode and Dark Mode.
+    static func adaptive(light: NSColor, dark: NSColor) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+        })
+    }
+
+    // Stage & semantic colors (the 3D Metal optical stage stays deep obsidian so diffraction pops;
+    // chrome surfaces, hairlines, Home screen, and muted text adapt cleanly to Light & Dark Mode)
     static let canvas = Color(hex: 0x06070A)
+    static let homeCanvas = adaptive(
+        light: NSColor.windowBackgroundColor,
+        dark: NSColor(srgbRed: 6 / 255, green: 7 / 255, blue: 10 / 255, alpha: 1)
+    )
     static let stageGlow = Color(hex: 0x161E2C)
-    static let surfaceElevated = Color.white.opacity(0.055)
-    static let surfaceSubtle = Color.white.opacity(0.035)
-    static let surfaceHover = Color.white.opacity(0.09)
-    static let hairline = Color.white.opacity(0.10)
-    static let hairlineSubtle = Color.white.opacity(0.065)
+    static let surfaceElevated = adaptive(
+        light: NSColor.black.withAlphaComponent(0.05),
+        dark: NSColor.white.withAlphaComponent(0.055)
+    )
+    static let surfaceSubtle = adaptive(
+        light: NSColor.black.withAlphaComponent(0.03),
+        dark: NSColor.white.withAlphaComponent(0.035)
+    )
+    static let surfaceHover = adaptive(
+        light: NSColor.black.withAlphaComponent(0.085),
+        dark: NSColor.white.withAlphaComponent(0.09)
+    )
+    static let hairline = adaptive(
+        light: NSColor.black.withAlphaComponent(0.12),
+        dark: NSColor.white.withAlphaComponent(0.10)
+    )
+    static let hairlineSubtle = adaptive(
+        light: NSColor.black.withAlphaComponent(0.075),
+        dark: NSColor.white.withAlphaComponent(0.065)
+    )
 
     // Back-compat aliases mapped to refined studio surfaces (no flat web-CSS navy boxes)
-    static let panel = Color(hex: 0x12151C)
-    static let panelRaised = Color.white.opacity(0.055)
-    static let panelHover = Color.white.opacity(0.10)
-    static let line = Color.white.opacity(0.09)
-    static let lineStrong = Color.white.opacity(0.15)
-    static let lineHover = Color.white.opacity(0.24)
+    static let panel = adaptive(
+        light: NSColor.windowBackgroundColor,
+        dark: NSColor(srgbRed: 18 / 255, green: 21 / 255, blue: 28 / 255, alpha: 1)
+    )
+    static let panelRaised = surfaceElevated
+    static let panelHover = surfaceHover
+    static let line = hairline
+    static let lineStrong = adaptive(
+        light: NSColor.black.withAlphaComponent(0.16),
+        dark: NSColor.white.withAlphaComponent(0.15)
+    )
+    static let lineHover = adaptive(
+        light: NSColor.black.withAlphaComponent(0.24),
+        dark: NSColor.white.withAlphaComponent(0.24)
+    )
 
-    // Text hierarchy (calibrated for dark pro-studio surfaces)
+    // Text hierarchy (calibrated for both Light & Dark native macOS surfaces)
     static let text = Color.primary
     static let textDim = Color.secondary
-    static let textFaint = Color.white.opacity(0.45)
+    static let textFaint = adaptive(
+        light: NSColor.black.withAlphaComponent(0.42),
+        dark: NSColor.white.withAlphaComponent(0.45)
+    )
 
     // Restrained accent & semantic states
-    static let accent = Color(hex: 0x38BDF8)
-    static let plus = Color(hex: 0x38BDF8)
+    static let accent = adaptive(
+        light: NSColor(srgbRed: 2 / 255, green: 132 / 255, blue: 199 / 255, alpha: 1),
+        dark: NSColor(srgbRed: 56 / 255, green: 189 / 255, blue: 248 / 255, alpha: 1)
+    )
+    static let plus = accent
     static let minus = Color(hex: 0xF472B6)
     static let tir = Color(hex: 0x030407)
-    static let ok = Color(hex: 0x34D399)
-    static let warn = Color(hex: 0xFBBF24)
-    static let danger = Color(hex: 0xF87171)
-    static let media = Color(hex: 0xA78BFA)
+    static let ok = adaptive(
+        light: NSColor(srgbRed: 5 / 255, green: 150 / 255, blue: 105 / 255, alpha: 1),
+        dark: NSColor(srgbRed: 52 / 255, green: 211 / 255, blue: 153 / 255, alpha: 1)
+    )
+    static let warn = adaptive(
+        light: NSColor(srgbRed: 217 / 255, green: 119 / 255, blue: 6 / 255, alpha: 1),
+        dark: NSColor(srgbRed: 251 / 255, green: 191 / 255, blue: 36 / 255, alpha: 1)
+    )
+    static let danger = adaptive(
+        light: NSColor(srgbRed: 220 / 255, green: 38 / 255, blue: 38 / 255, alpha: 1),
+        dark: NSColor(srgbRed: 248 / 255, green: 113 / 255, blue: 113 / 255, alpha: 1)
+    )
+    static let media = adaptive(
+        light: NSColor(srgbRed: 124 / 255, green: 58 / 255, blue: 237 / 255, alpha: 1),
+        dark: NSColor(srgbRed: 167 / 255, green: 139 / 255, blue: 250 / 255, alpha: 1)
+    )
     static let metadata = Color(hex: 0x64748B)
 
     // Native macOS typography (sentence-case headings, readable labels, tabular digits)
@@ -55,26 +109,50 @@ enum Theme {
     static let glassStroke = Color.white.opacity(0.12)
     static let backlight = Color(hex: 0x161E2C)
 
-    /// Deep obsidian optical-studio backdrop with a quiet central studio bloom.
+    /// Optical-studio backdrop that adapts cleanly between Dark Mode (deep obsidian) and Light Mode (gallery studio).
     static var studioBackdrop: some View {
-        ZStack {
-            canvas
-            RadialGradient(
-                colors: [
-                    stageGlow.opacity(0.70),
-                    Color(hex: 0x0A0D14).opacity(0.45),
-                    canvas.opacity(0),
-                ],
-                center: .center,
-                startRadius: 24,
-                endRadius: 560
-            )
-            RadialGradient(
-                colors: [.clear, Color.black.opacity(0.45)],
-                center: .center,
-                startRadius: 240,
-                endRadius: 720
-            )
+        StudioBackdropView()
+    }
+}
+
+private struct StudioBackdropView: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        if colorScheme == .light {
+            ZStack {
+                Color(hex: 0xECEFF5)
+                RadialGradient(
+                    colors: [
+                        Color(hex: 0xFAFBFD),
+                        Color(hex: 0xEFF2F7),
+                        Color(hex: 0xE2E6EF),
+                    ],
+                    center: .center,
+                    startRadius: 24,
+                    endRadius: 640
+                )
+            }
+        } else {
+            ZStack {
+                Theme.canvas
+                RadialGradient(
+                    colors: [
+                        Theme.stageGlow.opacity(0.70),
+                        Color(hex: 0x0A0D14).opacity(0.45),
+                        Theme.canvas.opacity(0),
+                    ],
+                    center: .center,
+                    startRadius: 24,
+                    endRadius: 560
+                )
+                RadialGradient(
+                    colors: [.clear, Color.black.opacity(0.45)],
+                    center: .center,
+                    startRadius: 240,
+                    endRadius: 720
+                )
+            }
         }
     }
 }
@@ -93,6 +171,45 @@ extension Color {
 
 func formatBytes(_ bytes: Int64) -> String {
     ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+}
+
+/// Red destructive menu label that preserves true red text and red SF Symbol icon inside
+/// native macOS `NSMenu` dropdowns and context menus (where plain `.foregroundStyle` is ignored).
+struct DestructiveMenuLabel: View {
+    let title: String
+    let systemImage: String
+
+    init(_ title: String, systemImage: String = "trash") {
+        self.title = title
+        self.systemImage = systemImage
+    }
+
+    private var redAttributedTitle: AttributedString {
+        var str = AttributedString(title)
+        str.foregroundColor = NSColor.systemRed
+        return str
+    }
+
+    private var redSymbolImage: NSImage? {
+        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [.systemRed]))
+        guard let base = NSImage(systemSymbolName: systemImage, accessibilityDescription: title)?
+            .withSymbolConfiguration(config) else { return nil }
+        base.isTemplate = false
+        return base
+    }
+
+    var body: some View {
+        Label {
+            Text(redAttributedTitle)
+        } icon: {
+            if let img = redSymbolImage {
+                Image(nsImage: img)
+            } else {
+                Image(systemName: systemImage)
+            }
+        }
+    }
 }
 
 // MARK: - Plain-English Creative Copy for Hologram Styles
@@ -138,45 +255,52 @@ struct StudioGlassSurface: ViewModifier {
     var radius: CGFloat = 16
     var capsule: Bool = false
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var colorScheme
 
     @ViewBuilder
     func body(content: Content) -> some View {
+        let isLight = colorScheme == .light
+        let solidFill = isLight ? Color(hex: 0xF7F8FB) : Color(hex: 0x1A1E28)
+        let solidStroke = isLight ? Color.black.opacity(0.14) : Color.white.opacity(0.18)
+        let glassBacking = isLight ? Color.white.opacity(0.72) : Color(hex: 0x161B24).opacity(0.78)
+        let glassTint = isLight ? Color.white.opacity(0.45) : Color(hex: 0x1A202C).opacity(0.55)
+        let glassStroke = isLight ? Color.black.opacity(0.10) : Color.white.opacity(0.15)
         if reduceTransparency {
             if capsule {
                 content
-                    .background(Color(hex: 0x1A1E28), in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
+                    .background(solidFill, in: Capsule())
+                    .overlay(Capsule().strokeBorder(solidStroke, lineWidth: 1))
             } else {
                 content
-                    .background(Color(hex: 0x1A1E28), in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+                    .background(solidFill, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
+                        .strokeBorder(solidStroke, lineWidth: 1))
             }
         } else if #available(macOS 26.0, *) {
             if capsule {
                 content
-                    .background(Color(hex: 0x161B24).opacity(0.78), in: Capsule())
-                    .glassEffect(.regular.tint(Color(hex: 0x1A202C).opacity(0.55)), in: .capsule)
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.15), lineWidth: 0.75))
+                    .background(glassBacking, in: Capsule())
+                    .glassEffect(.regular.tint(glassTint), in: .capsule)
+                    .overlay(Capsule().strokeBorder(glassStroke, lineWidth: 0.75))
             } else {
                 content
-                    .background(Color(hex: 0x161B24).opacity(0.78), in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-                    .glassEffect(.regular.tint(Color(hex: 0x1A202C).opacity(0.55)), in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+                    .background(glassBacking, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+                    .glassEffect(.regular.tint(glassTint), in: RoundedRectangle(cornerRadius: radius, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.15), lineWidth: 0.75))
+                        .strokeBorder(glassStroke, lineWidth: 0.75))
             }
         } else {
             if capsule {
                 content
                     .background(.ultraThinMaterial, in: Capsule())
-                    .background(Color(hex: 0x161B24).opacity(0.65), in: Capsule())
-                    .overlay(Capsule().strokeBorder(Theme.glassStroke, lineWidth: 0.75))
+                    .background(glassBacking.opacity(0.7), in: Capsule())
+                    .overlay(Capsule().strokeBorder(glassStroke, lineWidth: 0.75))
             } else {
                 content
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-                    .background(Color(hex: 0x161B24).opacity(0.65), in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+                    .background(glassBacking.opacity(0.7), in: RoundedRectangle(cornerRadius: radius, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .strokeBorder(Theme.glassStroke, lineWidth: 0.75))
+                        .strokeBorder(glassStroke, lineWidth: 0.75))
             }
         }
     }
@@ -203,24 +327,156 @@ extension View {
 
 // MARK: - Native Inspector & Sheet Building Blocks
 
+/// Compact `?` help icon that shows a short plain-English explanation on hover (native macOS
+/// tooltip) and also opens an immediate popover when clicked.
+struct HelpInfoIcon: View {
+    let text: String
+    @State private var hovered = false
+    @State private var showingPopover = false
+
+    init(_ text: String) {
+        self.text = text
+    }
+
+    var body: some View {
+        Button {
+            showingPopover.toggle()
+        } label: {
+            Image(systemName: "questionmark.circle")
+                .font(.system(size: 11, weight: .regular))
+                .foregroundStyle(showingPopover ? Theme.accent : (hovered ? .secondary : Theme.textFaint))
+                .frame(width: 15, height: 15)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(text)
+        .accessibilityLabel("Help")
+        .accessibilityHint(text)
+        .popover(isPresented: $showingPopover, arrowEdge: .top) {
+            Text(text)
+                .font(Theme.caption)
+                .foregroundStyle(.primary)
+                .multilineTextAlignment(.leading)
+                .frame(width: 216, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .fixedSize()
+        }
+    }
+}
+
+/// Subtle icon-only reset button shown on hover over any modified inspector setting.
+/// Keeps a fixed compact frame with opacity fade so hovering never causes layout shift.
+struct InspectorResetButton: View {
+    var visible: Bool
+    var help: String = "Reset to Default"
+    let action: () -> Void
+    @State private var buttonHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "arrow.counterclockwise")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(buttonHovered ? .primary : .secondary)
+                .frame(width: 16, height: 16)
+                .background(
+                    buttonHovered ? Theme.surfaceHover : .clear,
+                    in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { buttonHovered = $0 }
+        .help(help)
+        .accessibilityLabel(help)
+        .opacity(visible ? 1 : 0)
+        .allowsHitTesting(visible)
+        .accessibilityHidden(!visible)
+        .animation(.easeOut(duration: 0.12), value: visible)
+    }
+}
+
+/// Wraps a non-slider inspector row so hovering reveals an icon-only reset button when modified.
+struct HoverResetRow<Content: View>: View {
+    let isModified: Bool
+    var help: String = "Reset to Default"
+    let onReset: () -> Void
+    @ViewBuilder var content: Content
+    @State private var hovered = false
+
+    init(
+        isModified: Bool,
+        help: String = "Reset to Default",
+        onReset: @escaping () -> Void,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.isModified = isModified
+        self.help = help
+        self.onReset = onReset
+        self.content = content()
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 4) {
+            content
+            InspectorResetButton(visible: hovered && isModified, help: help, action: onReset)
+        }
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
+    }
+}
+
 /// Clean native macOS inspector section with sentence-case 13pt semibold header.
 struct InspectorSection<Content: View>: View {
     let title: String
+    var help: String? = nil
+    var isModified: Bool = false
+    var resetHelp: String? = nil
+    var onReset: (() -> Void)? = nil
     @ViewBuilder var content: Content
+    @State private var hovered = false
 
-    init(_ title: String, @ViewBuilder content: () -> Content) {
+    init(
+        _ title: String,
+        help: String? = nil,
+        isModified: Bool = false,
+        resetHelp: String? = nil,
+        onReset: (() -> Void)? = nil,
+        @ViewBuilder content: () -> Content
+    ) {
         self.title = title
+        self.help = help
+        self.isModified = isModified
+        self.resetHelp = resetHelp
+        self.onReset = onReset
         self.content = content()
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(Theme.sectionHeader)
-                .foregroundStyle(.primary)
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(Theme.sectionHeader)
+                    .foregroundStyle(.primary)
+                if let help {
+                    HelpInfoIcon(help)
+                }
+                Spacer(minLength: 4)
+                if let onReset {
+                    InspectorResetButton(
+                        visible: hovered && isModified,
+                        help: resetHelp ?? "Reset \(title) to Default",
+                        action: onReset
+                    )
+                }
+            }
             content
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
     }
 }
 
@@ -255,51 +511,104 @@ struct Card<Content: View>: View {
 /// Sentence-case caption above a control in a sheet, with optional trailing accessory.
 struct FieldGroup<Accessory: View, Content: View>: View {
     let title: String
+    var help: String? = nil
+    var isModified: Bool = false
+    var onReset: (() -> Void)? = nil
     let accessory: Accessory
     let content: Content
+    @State private var hovered = false
 
-    init(_ title: String, @ViewBuilder accessory: () -> Accessory, @ViewBuilder content: () -> Content) {
+    init(
+        _ title: String,
+        help: String? = nil,
+        isModified: Bool = false,
+        onReset: (() -> Void)? = nil,
+        @ViewBuilder accessory: () -> Accessory,
+        @ViewBuilder content: () -> Content
+    ) {
         self.title = title
+        self.help = help
+        self.isModified = isModified
+        self.onReset = onReset
         self.accessory = accessory()
         self.content = content()
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+            HStack(spacing: 4) {
                 Text(title)
                     .font(Theme.subsectionHeader)
                     .foregroundStyle(.secondary)
-                Spacer(minLength: 0)
+                if let help {
+                    HelpInfoIcon(help)
+                }
+                Spacer(minLength: 4)
+                if let onReset {
+                    InspectorResetButton(
+                        visible: hovered && isModified,
+                        help: "Reset \(title) to Default",
+                        action: onReset
+                    )
+                }
                 accessory
             }
             content
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
     }
 }
 
 extension FieldGroup where Accessory == EmptyView {
-    init(_ title: String, @ViewBuilder content: () -> Content) {
-        self.init(title, accessory: { EmptyView() }, content: content)
+    init(
+        _ title: String,
+        help: String? = nil,
+        isModified: Bool = false,
+        onReset: (() -> Void)? = nil,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.init(title, help: help, isModified: isModified, onReset: onReset, accessory: { EmptyView() }, content: content)
     }
 }
 
 /// Labelled slider with right-aligned tabular readout (restrained styling: accent stays on slider track).
+/// When `defaultValue` is provided, hovering a modified slider reveals a quiet icon-only reset button.
 struct InstrumentSlider: View {
     let label: String
     @Binding var value: Double
     let range: ClosedRange<Double>
     var step: Double? = nil
+    var help: String? = nil
+    var defaultValue: Double? = nil
     var format: (Double) -> String = { String(format: "%.1f", $0) }
+    @State private var hovered = false
+
+    private var isModified: Bool {
+        guard let defaultValue else { return false }
+        let tol = max(1e-4, (range.upperBound - range.lowerBound) * 0.002)
+        return abs(value - defaultValue) > tol
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .center, spacing: 4) {
                 Text(label)
                     .font(Theme.label)
                     .foregroundStyle(.primary)
-                Spacer(minLength: 8)
+                if let help {
+                    HelpInfoIcon(help)
+                }
+                Spacer(minLength: 4)
+                if let defaultValue {
+                    InspectorResetButton(
+                        visible: hovered && isModified,
+                        help: "Reset \(label) to Default"
+                    ) {
+                        value = defaultValue
+                    }
+                }
                 Text(format(value))
                     .font(Theme.readout)
                     .foregroundStyle(.secondary)
@@ -312,6 +621,8 @@ struct InstrumentSlider: View {
                     .controlSize(.small)
             }
         }
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
         .tint(Theme.accent)
     }
 }
@@ -557,6 +868,7 @@ struct SegmentedRow<Value: Hashable>: NSViewRepresentable {
     let title: String
     @Binding var selection: Value
     let options: [(value: Value, label: String)]
+    var tooltips: [String?] = []
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -567,27 +879,44 @@ struct SegmentedRow<Value: Hashable>: NSViewRepresentable {
             target: context.coordinator,
             action: #selector(Coordinator.changed(_:))
         )
-        control.segmentDistribution = .fillEqually
+        control.segmentDistribution = options.count > 2 ? .fillProportionally : .fillEqually
         control.setContentHuggingPriority(.defaultLow, for: .horizontal)
         control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         control.setAccessibilityLabel(title)
+        applyTooltips(to: control)
         return control
     }
 
     func updateNSView(_ control: NSSegmentedControl, context: Context) {
         context.coordinator.parent = self
         if control.segmentCount != options.count { control.segmentCount = options.count }
+        control.segmentDistribution = options.count > 2 ? .fillProportionally : .fillEqually
         for (index, option) in options.enumerated() where control.label(forSegment: index) != option.label {
             control.setLabel(option.label, forSegment: index)
         }
+        applyTooltips(to: control)
         control.selectedSegment = options.firstIndex { $0.value == selection } ?? -1
         control.isEnabled = context.environment.isEnabled
     }
 
+    private func applyTooltips(to control: NSSegmentedControl) {
+        guard !tooltips.isEmpty else { return }
+        for index in 0..<options.count {
+            let tip = index < tooltips.count ? tooltips[index] : nil
+            if control.toolTip(forSegment: index) != tip {
+                control.setToolTip(tip, forSegment: index)
+            }
+        }
+    }
+
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSSegmentedControl, context: Context) -> CGSize? {
         let natural = nsView.fittingSize
-        guard let width = proposal.width, width.isFinite, width > 0 else { return natural }
-        return CGSize(width: width, height: natural.height)
+        if let width = proposal.width {
+            if !width.isFinite { return CGSize(width: natural.width, height: natural.height) }
+            // Never report natural fitting width for `.zero` min-width probes, or AppKit widens the inspector column.
+            return CGSize(width: max(0, width), height: natural.height)
+        }
+        return CGSize(width: min(natural.width, 260), height: natural.height)
     }
 
     @MainActor final class Coordinator: NSObject {

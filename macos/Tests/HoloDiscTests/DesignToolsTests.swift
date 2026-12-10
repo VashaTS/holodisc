@@ -29,11 +29,17 @@ struct DesignToolsTests {
     }
 
     @Test func shapeLookupByName() {
-        #expect(ParametricShape.allCases.count == 8)
+        #expect(ParametricShape.allCases.count == 13)
+        #expect(ParametricShape.platonicSolids == [.tetrahedron, .cube, .octahedron, .dodecahedron, .icosahedron])
         #expect(ParametricShape.named("Lightning Bolt") == .lightningBolt)
         #expect(ParametricShape.named("saturn + ring") == .saturn)
         #expect(ParametricShape.named("Seal Ring") == .sealRing)
         #expect(ParametricShape.named("chrome moon") == .crescent)
+        #expect(ParametricShape.named("Tetrahedron") == .tetrahedron)
+        #expect(ParametricShape.named("Cube") == .cube)
+        #expect(ParametricShape.named("Octahedron") == .octahedron)
+        #expect(ParametricShape.named("Dodecahedron") == .dodecahedron)
+        #expect(ParametricShape.named("Icosahedron") == .icosahedron)
         #expect(ParametricShape.named("???") == nil)
     }
 
@@ -285,6 +291,36 @@ struct DesignToolsTests {
         #expect(layer.repeatCount == 1 && layer.symmetryInstances.count == 1 && layer.symmetryBadge == nil)
         // Legacy init still maps repeatCount > 1 onto radial.
         #expect(DiscLayer(name: "S", content: .model3D(ParametricShape.star.mesh), repeatCount: 4).symmetryMode == .radial)
+    }
+
+    @Test func symmetrySpacingAdjustsCopySeparation() {
+        var radial = DiscLayer(name: "Star", content: .model3D(ParametricShape.star.mesh), radiusMm: 40, angleDeg: 90,
+                               scale: 5, repeatCount: 6, symmetryMode: .radial)
+        radial.symmetrySpacing = 0.5
+        #expect(radial.arrayAnglesDeg == [90, 120, 150, 180, 210, 240])
+
+        var mirrorX = DiscLayer(name: "Star", content: .model3D(ParametricShape.star.mesh), radiusMm: 40, angleDeg: 60,
+                                scale: 5, symmetryMode: .mirrorX)
+        mirrorX.symmetrySpacing = 0.5
+        #expect(mirrorX.arrayAnglesDeg == [75, 105])
+        mirrorX.symmetrySpacing = 1.5
+        #expect(mirrorX.arrayAnglesDeg == [45, 135])
+
+        var mirrorY = DiscLayer(name: "Star", content: .model3D(ParametricShape.star.mesh), radiusMm: 40, angleDeg: 30,
+                                scale: 5, symmetryMode: .mirrorY)
+        mirrorY.symmetrySpacing = 0.5
+        #expect(mirrorY.arrayAnglesDeg == [15, 345])
+
+        var kaleid = DiscLayer(name: "Star", content: .model3D(ParametricShape.star.mesh), radiusMm: 40, angleDeg: 20,
+                               scale: 4, repeatCount: 3, symmetryMode: .kaleidoscope)
+        kaleid.symmetrySpacing = 0.5
+        #expect(kaleid.arrayAnglesDeg == [10, 350, 130, 110, 250, 230])
+
+        // Full-disc coverZoom allows zooming out below 0.8× down to 0.25×.
+        var cover = DiscLayer(name: "Cover", content: .model3D(ParametricShape.cube.mesh), fillMode: .cover, coverZoom: 0.35)
+        #expect(abs(cover.coverZoom - 0.35) < 1e-9)
+        cover.coverZoom = 0.1
+        #expect(cover.coverZoom == 0.25)
     }
 
     @Test func kaleidoscopeFoldsWithAlternatingMirrors() {

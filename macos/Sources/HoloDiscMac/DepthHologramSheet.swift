@@ -44,7 +44,9 @@ struct DepthHologramSheet: View {
 
                         compactControlsRow
 
-                        if showOptions {
+                        depthEngineRow
+
+                        if showOptions && studio.source == .prompt {
                             advancedOptionsCard
                                 .transition(.opacity.combined(with: .move(edge: .top)))
                         }
@@ -69,15 +71,8 @@ struct DepthHologramSheet: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 12)
         }
-        .frame(width: 580)
-        .frame(
-            minHeight: studio.source == .saved || showsWorkspaceResults ? 520 : 320,
-            idealHeight: studio.source == .saved ? 560 : (studio.hasDepth ? 690 : (showOptions ? 490 : 360)),
-            maxHeight: 780
-        )
+        .frame(width: 580, height: 560)
         .animation(.easeInOut(duration: 0.18), value: showOptions)
-        .animation(.easeInOut(duration: 0.2), value: showsWorkspaceResults)
-        .animation(.easeInOut(duration: 0.2), value: studio.hasDepth)
         .onAppear {
             studio.refreshModels()
             studio.checkCredential()
@@ -124,7 +119,7 @@ struct DepthHologramSheet: View {
             axis: .vertical
         )
         .font(.system(size: 13))
-        .lineLimit(3...5)
+        .lineLimit(2...8)
         .textFieldStyle(.plain)
         .padding(12)
         .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -145,55 +140,75 @@ struct DepthHologramSheet: View {
     private var photoInput: some View {
         let studio = model.depth
         let hasImage = studio.sourceImage != nil
-        return Button { choosePhoto() } label: {
-            Group {
-                if hasImage {
-                    HStack(spacing: 10) {
-                        Image(systemName: "photo")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(Theme.accent)
-                        Text("Drop or choose another photo…")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(.primary)
-                        Spacer()
-                        Text("Replace")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.secondary)
+        return HStack(spacing: 8) {
+            Button { choosePhoto() } label: {
+                Group {
+                    if hasImage {
+                        HStack(spacing: 10) {
+                            Image(systemName: "photo")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(Theme.accent)
+                            Text("Drop or choose another photo…")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text("Replace")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.leading, 12)
+                        .padding(.vertical, 10)
+                    } else {
+                        VStack(spacing: 8) {
+                            Image(systemName: "photo.badge.plus")
+                                .font(.system(size: 28, weight: .light))
+                                .foregroundStyle(photoTargeted ? Theme.accent : .secondary)
+                            Text("Drop a photo or click to choose")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(.primary)
+                            Text("PNG, JPEG, HEIC, WebP, or TIFF")
+                                .font(Theme.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 128)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                } else {
-                    VStack(spacing: 8) {
-                        Image(systemName: "photo.badge.plus")
-                            .font(.system(size: 28, weight: .light))
-                            .foregroundStyle(photoTargeted ? Theme.accent : .secondary)
-                        Text("Drop a photo or click to choose")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.primary)
-                        Text("PNG, JPEG, HEIC, WebP, or TIFF")
-                            .font(Theme.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 128)
                 }
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity)
-            .background(
-                photoTargeted ? Theme.accent.opacity(0.12) : Theme.surfaceSubtle,
-                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(
-                        photoTargeted ? Theme.accent : Theme.hairline,
-                        style: StrokeStyle(lineWidth: 1, dash: hasImage ? [] : [5, 4])
-                    )
-            )
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .disabled(studio.isWorking)
+
+            if hasImage {
+                Button {
+                    studio.clearPhoto()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 15))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(studio.isWorking)
+                .padding(.trailing, 8)
+                .help("Remove photo")
+                .accessibilityLabel("Remove photo")
+            }
         }
-        .buttonStyle(.plain)
-        .disabled(studio.isWorking)
+        .frame(maxWidth: .infinity)
+        .background(
+            photoTargeted ? Theme.accent.opacity(0.12) : Theme.surfaceSubtle,
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(
+                    photoTargeted ? Theme.accent : Theme.hairline,
+                    style: StrokeStyle(lineWidth: 1, dash: hasImage ? [] : [5, 4])
+                )
+        )
         .onDrop(of: [.fileURL], isTargeted: $photoTargeted) { providers in
             Task {
                 let urls = await StudioModel.urls(from: providers)
@@ -239,64 +254,52 @@ struct DepthHologramSheet: View {
                     .disabled(studio.isWorking)
             }
 
-            Button {
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    showOptions.toggle()
+            if studio.source == .prompt {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        showOptions.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 11, weight: .medium))
+                        Text("Options")
+                            .font(.system(size: 12, weight: .medium))
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(showOptions ? Theme.accent : .secondary)
+                            .rotationEffect(.degrees(showOptions ? 90 : 0))
+                            .animation(.easeInOut(duration: 0.18), value: showOptions)
+                    }
+                    .foregroundStyle(showOptions ? Theme.accent : .secondary)
+                    .padding(.horizontal, 10)
+                    .frame(height: 24)
+                    .background(
+                        showOptions ? Theme.accent.opacity(0.14) : Theme.surfaceElevated,
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 11, weight: .medium))
-                    Text("Options")
-                        .font(.system(size: 12, weight: .medium))
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(showOptions ? Theme.accent : .secondary)
-                        .rotationEffect(.degrees(showOptions ? 90 : 0))
-                        .animation(.easeInOut(duration: 0.18), value: showOptions)
-                }
-                .foregroundStyle(showOptions ? Theme.accent : .secondary)
-                .padding(.horizontal, 10)
-                .frame(height: 24)
-                .background(
-                    showOptions ? Theme.accent.opacity(0.14) : Theme.surfaceElevated,
-                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .buttonStyle(.plain)
+                .accessibilityValue(showOptions ? "Expanded" : "Collapsed")
+                .help("Image model and framing backdrop")
             }
-            .buttonStyle(.plain)
-            .accessibilityValue(showOptions ? "Expanded" : "Collapsed")
-            .help("Image model, framing backdrop, and depth engine")
         }
     }
 
-    private var advancedOptionsCard: some View {
+    private var depthEngineRow: some View {
         let studio = model.depth
         let bindable = Bindable(studio)
         let isNB3 = studio.depthBackend == .nanoBanana3
-        return VStack(alignment: .leading, spacing: 10) {
-            if studio.source == .prompt {
-                HStack {
-                    Text("Image Model")
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                HStack(spacing: 4) {
+                    Text("Depth Engine")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.secondary)
-                    Spacer()
-                    Picker("Image Model", selection: bindable.imageModel) {
-                        ForEach(ImageGenModel.allCases) { m in
-                            Text(m.label).tag(m)
-                        }
-                    }
-                    .labelsHidden()
-                    .controlSize(.small)
-                    .frame(width: 210)
+                    HelpInfoIcon("Chooses whether 3D depth is estimated via cloud AI or locally on-device with Apple Depth Pro 2.")
                 }
-            }
-
-            HStack {
-                Text("Depth Engine")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
-                Spacer()
+                Spacer(minLength: 8)
                 Picker("Depth Engine", selection: bindable.depthBackend) {
                     ForEach(DepthEstimationBackend.allCases) { backend in
                         Text(backend.label).tag(backend)
@@ -308,11 +311,11 @@ struct DepthHologramSheet: View {
             }
 
             if !isNB3 {
-                HStack {
+                HStack(spacing: 10) {
                     Text("Local Model")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.secondary)
-                    Spacer()
+                    Spacer(minLength: 8)
                     Picker("Local Model", selection: bindable.variant) {
                         ForEach(DepthPro2Variant.allCases) { v in
                             Text(v.sizeLabel).tag(v)
@@ -328,8 +331,33 @@ struct DepthHologramSheet: View {
                         .foregroundStyle(Theme.warn)
                 }
             }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .studioGroupSurface(cornerRadius: 10)
+        .disabled(studio.isWorking)
+    }
 
-            if studio.source == .prompt && studio.framing == .subject {
+    private var advancedOptionsCard: some View {
+        let studio = model.depth
+        let bindable = Bindable(studio)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Image Model")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Picker("Image Model", selection: bindable.imageModel) {
+                    ForEach(ImageGenModel.allCases) { m in
+                        Text(m.label).tag(m)
+                    }
+                }
+                .labelsHidden()
+                .controlSize(.small)
+                .frame(width: 210)
+            }
+
+            if studio.framing == .subject {
                 Toggle("Dark studio backdrop for cleaner cutouts", isOn: bindable.hologramFraming)
                     .font(.system(size: 12))
                     .toggleStyle(.checkbox)
@@ -371,8 +399,11 @@ struct DepthHologramSheet: View {
                     Button("Try Again") { studio.reestimate() }
                         .controlSize(.small)
                 } else if !studio.hasAnyImageCredential {
-                    Button("Settings…") { openSettings() }
-                        .controlSize(.small)
+                    Button("Open AI & APIs Settings") {
+                        model.settingsCategory = .aiServices
+                        openSettings()
+                    }
+                    .controlSize(.small)
                 }
             }
             .padding(12)
@@ -490,12 +521,14 @@ struct DepthHologramSheet: View {
                     label: "Depth Relief",
                     value: settings.reliefDepth,
                     range: DepthReliefSettings.reliefDepthRange,
+                    help: "Controls how tall the 3D relief rises from the disc surface.",
                     format: percent
                 )
                 InstrumentSlider(
                     label: "Background Cutoff",
                     value: settings.backgroundCutoff,
                     range: DepthReliefSettings.backgroundCutoffRange,
+                    help: "Trims distant background pixels so only the main subject stays raised.",
                     format: percent
                 )
             }
@@ -504,6 +537,7 @@ struct DepthHologramSheet: View {
                     label: "Surface Smooth",
                     value: settings.smoothing,
                     range: DepthReliefSettings.smoothingRange,
+                    help: "Softens noisy depth edges for smoother diffraction gradients.",
                     format: percent
                 )
                 InstrumentSlider(
@@ -514,6 +548,7 @@ struct DepthHologramSheet: View {
                     ),
                     range: Double(DepthReliefSettings.resolutionRange.lowerBound)...Double(DepthReliefSettings.resolutionRange.upperBound),
                     step: 8,
+                    help: "Grid resolution of the generated 3D relief mesh.",
                     format: { "\(Int($0))" }
                 )
             }

@@ -72,22 +72,39 @@ public struct HologramField: Sendable, Hashable {
 
     /// RGBA8 texture payload: R brightness, G carrier period, B media mask, A layer.
     public func textureRGBA() -> [UInt8] {
-        var out = [UInt8](repeating: 0, count: brightness.count * 4)
-        let hasNormals = normalTangential.count == brightness.count
-        for k in brightness.indices {
-            let layer = Int(layerIndex[k])
-            var period = layer < cells.count ? cells[layer].carrier.periodUm : CarrierLibrary.darkField.periodUm
-            if let animation, let entry = animation.dominantEntry(pattern: Int(animation.patternIndex[k])) {
-                period = animation.carriers[entry].periodUm
-            } else if hasNormals && layer < cells.count && brightness[k] > 0.01 {
-                period = SculptedCarrierLadder.rung(forNormalTangential: normalTangential[k]).periodUm
+        let count = brightness.count
+        guard count > 0 else { return [] }
+        let hasNormals = normalTangential.count == count
+        let cellCount = cells.count
+        let darkPeriod = CarrierLibrary.darkField.periodUm
+        let anim = animation
+        return [UInt8](unsafeUninitializedCapacity: count * 4) { buf, written in
+            let dst = buf.baseAddress!
+            brightness.withUnsafeBufferPointer { bPtr in
+                layerIndex.withUnsafeBufferPointer { lPtr in
+                    mediaMask.withUnsafeBufferPointer { mPtr in
+                        normalTangential.withUnsafeBufferPointer { nPtr in
+                            for k in 0..<count {
+                                let b = bPtr[k]
+                                let layer = Int(lPtr[k])
+                                var period = layer < cellCount ? cells[layer].carrier.periodUm : darkPeriod
+                                if let anim, let entry = anim.dominantEntry(pattern: Int(anim.patternIndex[k])) {
+                                    period = anim.carriers[entry].periodUm
+                                } else if hasNormals && layer < cellCount && b > 0.01 {
+                                    period = SculptedCarrierLadder.rung(forNormalTangential: nPtr[k]).periodUm
+                                }
+                                let o = k &* 4
+                                dst[o] = UInt8(min(255.0, max(0.0, b * 255.0)))
+                                dst[o &+ 1] = UInt8(min(255.0, max(0.0, (period - 0.25) / 1.2 * 255.0)))
+                                dst[o &+ 2] = mPtr[k] &* 255
+                                dst[o &+ 3] = UInt8(min(255, layer))
+                            }
+                        }
+                    }
+                }
             }
-            out[k * 4] = UInt8(min(255, max(0, brightness[k] * 255)))
-            out[k * 4 + 1] = UInt8(min(255, max(0, (period - 0.25) / 1.2 * 255)))
-            out[k * 4 + 2] = mediaMask[k] * 255
-            out[k * 4 + 3] = UInt8(min(255, layer))
+            written = count * 4
         }
-        return out
     }
 
     public static func blank(radialBins: Int = 8, angularBins: Int = 16) -> HologramField {
@@ -170,10 +187,203 @@ public enum MultiviewProjector {
         var coverage: Double
     }
 
+    /// O(1) content fingerprint for caching placed layer meshes without hashing megabytes of vertices.
+    public enum LayerContentFingerprint: Hashable, Sendable {
+        case model3D(posCount: Int, idxCount: Int, normCount: Int,
+                     p0: SIMD3<Float>, pMid: SIMD3<Float>, pLast: SIMD3<Float>,
+                     i0: UInt32, iLast: UInt32)
+        case design2D(width: Int, height: Int, settings: ReliefSettings,
+                      l0: UInt8, lMid: UInt8, lLast: UInt8, a0: UInt8, aLast: UInt8)
+        case curvedText3D(CurvedTextSpec)
+
+        public init(_ content: LayerContent) {
+            switch content {
+            case .model3D(let mesh):
+                let pc = mesh.positions.count
+                let ic = mesh.indices.count
+                self = .model3D(
+                    posCount: pc, idxCount: ic, normCount: mesh.normals.count,
+                    p0: pc > 0 ? mesh.positions[0] : .zero,
+                    pMid: pc > 0 ? mesh.positions[pc >> 1] : .zero,
+                    pLast: pc > 0 ? mesh.positions[pc - 1] : .zero,
+                    i0: ic > 0 ? mesh.indices[0] : 0,
+                    iLast: ic > 0 ? mesh.indices[ic - 1] : 0
+                )
+            case .design2D(let bmp, let settings):
+                let lc = bmp.luminance.count
+                let ac = bmp.alpha.count
+                self = .design2D(
+                    width: bmp.width, height: bmp.height, settings: settings,
+                    l0: lc > 0 ? bmp.luminance[0] : 0,
+                    lMid: lc > 0 ? bmp.luminance[lc >> 1] : 0,
+                    lLast: lc > 0 ? bmp.luminance[lc - 1] : 0,
+                    a0: ac > 0 ? bmp.alpha[0] : 0,
+                    aLast: ac > 0 ? bmp.alpha[ac - 1] : 0
+                )
+            case .curvedText3D(let spec):
+                self = .curvedText3D(spec)
+            }
+        }
+    }
+
+    /// Exact O(1) geometric identity of a placed layer mesh for CPU and GPU buffer caching.
+    public struct PlacedMeshIdentity: Hashable, Sendable {
+        public let id: UUID
+        let radiusBits: UInt64
+        let angleBits: UInt64
+        let scaleBits: UInt64
+        let rotationBits: UInt64
+        let yawBits: UInt64
+        let pitchBits: UInt64
+        let rollBits: UInt64
+        let depthScaleBits: UInt64
+        let zOffsetBits: UInt64
+        let curveAroundDisc: Bool
+        let curveStrengthBits: UInt64
+        let symmetryMode: SymmetryMode
+        let symmetrySpacingBits: UInt64
+        let repeatCount: Int
+        let fillMode: LayerFillMode
+        let coverZoomBits: UInt64
+        let content: LayerContentFingerprint
+
+        public init(_ layer: DiscLayer) {
+            id = layer.id
+            radiusBits = layer.radiusMm.bitPattern
+            angleBits = layer.angleDeg.bitPattern
+            scaleBits = layer.scale.bitPattern
+            rotationBits = layer.rotationDeg.bitPattern
+            yawBits = layer.yaw3DDeg.bitPattern
+            pitchBits = layer.pitch3DDeg.bitPattern
+            rollBits = layer.roll3DDeg.bitPattern
+            depthScaleBits = layer.depthScale.bitPattern
+            zOffsetBits = layer.zOffsetMm.bitPattern
+            curveAroundDisc = layer.curveAroundDisc
+            curveStrengthBits = layer.curveStrength.bitPattern
+            symmetryMode = layer.symmetryMode
+            symmetrySpacingBits = layer.symmetrySpacing.bitPattern
+            repeatCount = layer.repeatCount
+            fillMode = layer.fillMode
+            coverZoomBits = layer.coverZoom.bitPattern
+            content = LayerContentFingerprint(layer.content)
+        }
+    }
+
+    /// One placed layer mesh paired with its O(1) cache identity so `DiscRenderer` can upload
+    /// only layers that actually moved and reuse GPU buffers for unchanged layers.
+    public struct PlacedLayerMesh: Sendable {
+        public let layerID: UUID
+        public let identity: PlacedMeshIdentity
+        public let mesh: TriangleMesh
+
+        public init(layerID: UUID, identity: PlacedMeshIdentity, mesh: TriangleMesh) {
+            self.layerID = layerID
+            self.identity = identity
+            self.mesh = mesh
+        }
+    }
+
+    private final class PlacedMeshCache: @unchecked Sendable {
+        static let shared = PlacedMeshCache()
+        private let lock = NSLock()
+        private var entries: [PlacedMeshIdentity: TriangleMesh] = [:]
+        private var order: [PlacedMeshIdentity] = []
+        private let capacity = 96
+
+        func get(_ key: PlacedMeshIdentity) -> TriangleMesh? {
+            lock.lock(); defer { lock.unlock() }
+            return entries[key]
+        }
+
+        func set(_ key: PlacedMeshIdentity, _ mesh: TriangleMesh) {
+            lock.lock(); defer { lock.unlock() }
+            if entries[key] == nil {
+                order.append(key)
+                if order.count > capacity {
+                    let evicted = order.removeFirst()
+                    entries.removeValue(forKey: evicted)
+                }
+            }
+            entries[key] = mesh
+        }
+    }
+
+    /// Fast synchronous O(N) cache lookup: returns every placed layer immediately when all
+    /// visible layers are already cached (e.g., layer reordering or visibility toggles).
+    public static func cachedPlacedLayerMeshes(_ project: DiscProject) -> [PlacedLayerMesh]? {
+        let count = project.layers.count
+        guard count > 0 else { return [] }
+        let cache = PlacedMeshCache.shared
+        var out: [PlacedLayerMesh] = []
+        out.reserveCapacity(count)
+        for layer in project.layers {
+            let key = PlacedMeshIdentity(layer)
+            guard layer.isVisible else {
+                out.append(PlacedLayerMesh(layerID: layer.id, identity: key, mesh: .empty))
+                continue
+            }
+            guard let hit = cache.get(key) else { return nil }
+            out.append(PlacedLayerMesh(layerID: layer.id, identity: key, mesh: hit))
+        }
+        return out
+    }
+
+    /// Placed meshes with cache identities for every layer (index-aligned with `project.layers`,
+    /// hidden layers carry `.empty`). Unchanged layers reuse cached meshes in O(1).
+    public static func placedLayerMeshes(_ project: DiscProject) -> [PlacedLayerMesh] {
+        let count = project.layers.count
+        guard count > 0 else { return [] }
+        let cache = PlacedMeshCache.shared
+        var identities: [PlacedMeshIdentity] = []
+        identities.reserveCapacity(count)
+        var meshes = [TriangleMesh](repeating: .empty, count: count)
+        var misses: [(index: Int, key: PlacedMeshIdentity)] = []
+        for i in 0..<count {
+            let layer = project.layers[i]
+            let key = PlacedMeshIdentity(layer)
+            identities.append(key)
+            guard layer.isVisible else { continue }
+            if let hit = cache.get(key) {
+                meshes[i] = hit
+            } else {
+                misses.append((i, key))
+            }
+        }
+        if misses.count == 1 {
+            let miss = misses[0]
+            let built = project.layers[miss.index].placedMesh()
+            cache.set(miss.key, built)
+            meshes[miss.index] = built
+        } else if misses.count > 1 {
+            let pendingMisses = misses
+            let slots = IndexedSlots<TriangleMesh>(count: pendingMisses.count)
+            let layers = project.layers
+            DispatchQueue.concurrentPerform(iterations: pendingMisses.count) { m in
+                let miss = pendingMisses[m]
+                let built = layers[miss.index].placedMesh()
+                cache.set(miss.key, built)
+                slots.set(m, built)
+            }
+            let builtMeshes = slots.results
+            for m in 0..<pendingMisses.count {
+                if let mesh = builtMeshes[m] {
+                    meshes[pendingMisses[m].index] = mesh
+                }
+            }
+        }
+        var out: [PlacedLayerMesh] = []
+        out.reserveCapacity(count)
+        for i in 0..<count {
+            out.append(PlacedLayerMesh(layerID: project.layers[i].id, identity: identities[i], mesh: meshes[i]))
+        }
+        return out
+    }
+
     /// Placed meshes of every visible layer (disc mm), index-aligned with
-    /// `project.layers` (hidden layers yield empty meshes).
+    /// `project.layers` (hidden layers yield empty meshes). Unchanged layers
+    /// reuse cached placed meshes in O(1); uncached layers build in parallel.
     public static func placedMeshes(_ project: DiscProject) -> [TriangleMesh] {
-        project.layers.map { $0.isVisible ? $0.placedMesh() : .empty }
+        placedLayerMeshes(project).map(\.mesh)
     }
 
     /// Combined 3-D preview geometry (disc mm) of all visible layers.
@@ -420,6 +630,9 @@ public enum MultiviewProjector {
             li < project.layers.count ? project.layers[li].stereoViewMask : 0xFF
         }
         let toPx: @Sendable (Double) -> Double = { v in (v + extent) / (2 * extent) * Double(G - 1) }
+        let pxScale = Double(G - 1) / (2.0 * extent)
+        let cosTable = (0..<angularBins).map { ai in cos((Double(ai) + 0.5) / Double(angularBins) * 2 * .pi) }
+        let sinTable = (0..<angularBins).map { ai in sin((Double(ai) + 0.5) / Double(angularBins) * 2 * .pi) }
 
         /// Upright horizontal parallax unit vector for a given 2D point on the disc.
         @Sendable func stereoAxis(x: Double, y: Double) -> SIMD2<Double> {
@@ -444,6 +657,8 @@ public enum MultiviewProjector {
             let tanTauGain = tan(tauRad) * stereoParallaxGain
             let sinTau = sin(tauRad)
             let cosTau = cos(tauRad)
+            let uprightViewDir = simd_normalize(SIMD3(-sinTau, 0.0, cosTau))
+            let uprightHalfVec = simd_normalize(light + uprightViewDir)
 
             var shade = [Float](repeating: 0, count: G * G)
             var depth = [Float](repeating: -.infinity, count: G * G)
@@ -456,11 +671,69 @@ public enum MultiviewProjector {
                 let hasVertNormals = norms.count == pos.count
                 let ix = mesh.indices
                 let kind = layerKinds[li]
+                let isText = (kind == .curvedText3D)
+                let layerByte = UInt8(li)
                 var t = 0
                 while t + 2 < ix.count {
                     let ia = Int(ix[t]), ib = Int(ix[t + 1]), ic = Int(ix[t + 2])
                     let pa = pos[ia], pb = pos[ib], pc = pos[ic]
                     t += 3
+
+                    // Project vertices and reject off-screen / zero-area triangles BEFORE shading.
+                    let ax: Double, ay: Double, bx: Double, by: Double, cx: Double, cy: Double
+                    let az = Double(pa.z), bz = Double(pb.z), cz = Double(pc.z)
+                    let hHat: SIMD2<Double>
+                    switch projectionMode {
+                    case .uprightTopArc:
+                        hHat = SIMD2(1.0, 0.0)
+                        ax = (Double(pa.x) + az * tanTauGain + extent) * pxScale
+                        ay = (Double(pa.y) + extent) * pxScale
+                        bx = (Double(pb.x) + bz * tanTauGain + extent) * pxScale
+                        by = (Double(pb.y) + extent) * pxScale
+                        cx = (Double(pc.x) + cz * tanTauGain + extent) * pxScale
+                        cy = (Double(pc.y) + extent) * pxScale
+                    case .sectorUpright:
+                        let centX = Double(pa.x + pb.x + pc.x) * (1.0 / 3.0)
+                        let centY = Double(pa.y + pb.y + pc.y) * (1.0 / 3.0)
+                        hHat = stereoAxis(x: centX, y: centY)
+                        let hx = hHat.x * tanTauGain, hy = hHat.y * tanTauGain
+                        ax = (Double(pa.x) + az * hx + extent) * pxScale
+                        ay = (Double(pa.y) + az * hy + extent) * pxScale
+                        bx = (Double(pb.x) + bz * hx + extent) * pxScale
+                        by = (Double(pb.y) + bz * hy + extent) * pxScale
+                        cx = (Double(pc.x) + cz * hx + extent) * pxScale
+                        cy = (Double(pc.y) + cz * hy + extent) * pxScale
+                    case .tangential:
+                        let centX = Double(pa.x + pb.x + pc.x) * (1.0 / 3.0)
+                        let centY = Double(pa.y + pb.y + pc.y) * (1.0 / 3.0)
+                        hHat = stereoAxis(x: centX, y: centY)
+                        let pax = Double(pa.x), pay = Double(pa.y)
+                        let pra = hypot(pax, pay)
+                        let tax = pra > 1e-6 ? -pay / pra : 0.0, tay = pra > 1e-6 ? pax / pra : 1.0
+                        ax = (pax + tax * (az * tanTauGain) + extent) * pxScale
+                        ay = (pay + tay * (az * tanTauGain) + extent) * pxScale
+                        let pbx = Double(pb.x), pby = Double(pb.y)
+                        let prb = hypot(pbx, pby)
+                        let tbx = prb > 1e-6 ? -pby / prb : 0.0, tby = prb > 1e-6 ? pbx / prb : 1.0
+                        bx = (pbx + tbx * (bz * tanTauGain) + extent) * pxScale
+                        by = (pby + tby * (bz * tanTauGain) + extent) * pxScale
+                        let pcx = Double(pc.x), pcy = Double(pc.y)
+                        let prc = hypot(pcx, pcy)
+                        let tcx = prc > 1e-6 ? -pcy / prc : 0.0, tcy = prc > 1e-6 ? pcx / prc : 1.0
+                        cx = (pcx + tcx * (cz * tanTauGain) + extent) * pxScale
+                        cy = (pcy + tcy * (cz * tanTauGain) + extent) * pxScale
+                    }
+
+                    let minX = max(0, Int(floor(min(ax, min(bx, cx)))))
+                    let maxX = min(G - 1, Int(ceil(max(ax, max(bx, cx)))))
+                    if minX > maxX { continue }
+                    let minY = max(0, Int(floor(min(ay, min(by, cy)))))
+                    let maxY = min(G - 1, Int(ceil(max(ay, max(by, cy)))))
+                    if minY > maxY { continue }
+
+                    let area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay)
+                    if abs(area) <= 1e-9 { continue }
+
                     let n3 = simd_cross(SIMD3<Double>(pb - pa), SIMD3<Double>(pc - pa))
                     let nl = simd_length(n3)
                     guard nl > 1e-12 else { continue }
@@ -474,16 +747,16 @@ public enum MultiviewProjector {
                     }
                     if n.z < 0 { n = -n }
 
-                    let cent = (pa + pb + pc) * (1.0 / 3.0)
-                    let hHat = stereoAxis(x: Double(cent.x), y: Double(cent.y))
                     let viewDir: SIMD3<Double>
+                    let halfVec: SIMD3<Double>
                     switch projectionMode {
                     case .uprightTopArc:
-                        viewDir = simd_normalize(SIMD3(-sinTau, 0.0, cosTau))
+                        viewDir = uprightViewDir
+                        halfVec = uprightHalfVec
                     case .sectorUpright, .tangential:
                         viewDir = simd_normalize(SIMD3(-hHat.x * sinTau, -hHat.y * sinTau, cosTau))
+                        halfVec = simd_normalize(light + viewDir)
                     }
-                    let halfVec = simd_normalize(light + viewDir)
                     let ndotl = max(0.0, simd_dot(n, light))
                     let ndotv = max(0.0, simd_dot(n, viewDir))
                     let ndoth = max(0.0, simd_dot(n, halfVec))
@@ -497,7 +770,7 @@ public enum MultiviewProjector {
                     let fresnel = pow(1.0 - ndotv, 2.5)
                     let diffuse = pow(ndotl, 0.85)
                     let lit: Float
-                    if kind == .curvedText3D {
+                    if isText {
                         lit = Float(min(1.0, max(0.42, 0.46 + 0.34 * diffuse + 0.20 * ggxSpec + 0.22 * fresnel)))
                     } else {
                         // Crisp 0.02 shadow floor lets deeply recessed creases (eyes, mouth, undercuts)
@@ -505,45 +778,36 @@ public enum MultiviewProjector {
                         lit = Float(min(1.0, max(0.02, 0.02 + 0.68 * diffuse + 0.34 * ggxSpec + 0.30 * fresnel)))
                     }
 
-                    func projectVertex(_ p: SIMD3<Float>) -> SIMD3<Double> {
-                        let px = Double(p.x), py = Double(p.y), pz = Double(p.z)
-                        let q: SIMD2<Double>
-                        switch projectionMode {
-                        case .uprightTopArc:
-                            q = SIMD2(px + pz * tanTauGain, py)
-                        case .sectorUpright:
-                            q = SIMD2(px, py) + hHat * (pz * tanTauGain)
-                        case .tangential:
-                            let pr = hypot(px, py)
-                            let tHat = pr > 1e-6 ? SIMD2(-py / pr, px / pr) : SIMD2(0.0, 1.0)
-                            q = SIMD2(px, py) + tHat * (pz * tanTauGain)
-                        }
-                        return SIMD3(toPx(q.x), toPx(q.y), pz)
-                    }
-                    let A = projectVertex(pa), B = projectVertex(pb), C = projectVertex(pc)
-                    let minX = max(0, Int(min(A.x, B.x, C.x).rounded(.down)))
-                    let maxX = min(G - 1, Int(max(A.x, B.x, C.x).rounded(.up)))
-                    let minY = max(0, Int(min(A.y, B.y, C.y).rounded(.down)))
-                    let maxY = min(G - 1, Int(max(A.y, B.y, C.y).rounded(.up)))
-                    guard minX <= maxX, minY <= maxY else { continue }
-                    let area = (B.x - A.x) * (C.y - A.y) - (C.x - A.x) * (B.y - A.y)
-                    guard abs(area) > 1e-9 else { continue }
+                    let invArea = 1.0 / area
+                    let dw0dx = (by - cy) * invArea
+                    let dw0dy = (cx - bx) * invArea
+                    let dw1dx = (cy - ay) * invArea
+                    let dw1dy = (ax - cx) * invArea
+                    let startFx = Double(minX)
+                    let startFy = Double(minY)
+                    var w0Row = ((bx - startFx) * (cy - startFy) - (cx - startFx) * (by - startFy)) * invArea
+                    var w1Row = ((cx - startFx) * (ay - startFy) - (ax - startFx) * (cy - startFy)) * invArea
+
                     for py in minY...maxY {
-                        let fy = Double(py)
+                        var w0 = w0Row
+                        var w1 = w1Row
+                        let rowBase = py * G
                         for px in minX...maxX {
-                            let fx = Double(px)
-                            let w0 = ((B.x - fx) * (C.y - fy) - (C.x - fx) * (B.y - fy)) / area
-                            let w1 = ((C.x - fx) * (A.y - fy) - (A.x - fx) * (C.y - fy)) / area
-                            let w2 = 1 - w0 - w1
-                            if w0 < -1e-6 || w1 < -1e-6 || w2 < -1e-6 { continue }
-                            let z = Float(w0 * A.z + w1 * B.z + w2 * C.z)
-                            let k = py * G + px
-                            if z > depth[k] {
-                                depth[k] = z
-                                shade[k] = lit
-                                owner[k] = UInt8(li)
+                            let w2 = 1.0 - w0 - w1
+                            if w0 >= -1e-6 && w1 >= -1e-6 && w2 >= -1e-6 {
+                                let z = Float(w0 * az + w1 * bz + w2 * cz)
+                                let k = rowBase + px
+                                if z > depth[k] {
+                                    depth[k] = z
+                                    shade[k] = lit
+                                    owner[k] = layerByte
+                                }
                             }
+                            w0 += dw0dx
+                            w1 += dw1dx
                         }
+                        w0Row += dw0dy
+                        w1Row += dw1dy
                     }
                 }
             }
@@ -558,9 +822,8 @@ public enum MultiviewProjector {
                 if inMedia { continue }
                 let rowBase = ri * angularBins
                 for ai in 0..<angularBins {
-                    let theta = (Double(ai) + 0.5) / Double(angularBins) * 2 * .pi
-                    let px = min(G - 1, max(0, Int(toPx(r * cos(theta)).rounded())))
-                    let py = min(G - 1, max(0, Int(toPx(r * sin(theta)).rounded())))
+                    let px = min(G - 1, max(0, Int((r * cosTable[ai] + extent) * pxScale + 0.5)))
+                    let py = min(G - 1, max(0, Int((r * sinTable[ai] + extent) * pxScale + 0.5)))
                     let p = py * G + px
                     if owner[p] != 255 {
                         let c = rowBase + ai
@@ -572,6 +835,7 @@ public enum MultiviewProjector {
                     }
                 }
             }
+            _ = toPx
             return StereoViewResult(brightness: vBrightness, layerIndex: vLayer, depthMm: vDepth,
                                     coverage: Double(covered) / Double(totalCells))
         }

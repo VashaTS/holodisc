@@ -197,6 +197,11 @@ public struct DiscLayer: Sendable, Hashable, Identifiable {
         }
     }
     public var symmetryMode: SymmetryMode
+    /// Angular spacing multiplier for symmetry copies (`1.0` = natural / full-circle spacing;
+    /// `< 1.0` pulls copies closer together, `> 1.0` spreads mirror/quad/kaleidoscope pairs further apart).
+    public var symmetrySpacing: Double {
+        didSet { symmetrySpacing = Self.clampSymmetrySpacing(symmetrySpacing) }
+    }
     /// How 2-D designs and 3-D models fill the disc (`.ring` spot/array or full-disc CSS `.cover`).
     public var fillMode: LayerFillMode
     /// Zoom multiplier when `fillMode == .cover` (`1.0` fits the shorter axis to the full 116 mm diameter).
@@ -205,10 +210,14 @@ public struct DiscLayer: Sendable, Hashable, Identifiable {
     }
 
     public static let repeatRange = 1...12
-    public static let coverZoomRange = 0.8...2.5
+    public static let symmetrySpacingRange: ClosedRange<Double> = 0.15...1.5
+    public static let coverZoomRange = 0.25...2.5
     public static let depthScaleRange: ClosedRange<Double> = 0.05...4.5
     public static let zOffsetRange: ClosedRange<Double> = -35.0...25.0
     static func clampRepeat(_ n: Int) -> Int { min(repeatRange.upperBound, max(repeatRange.lowerBound, n)) }
+    public static func clampSymmetrySpacing(_ s: Double) -> Double {
+        s.isFinite ? min(symmetrySpacingRange.upperBound, max(symmetrySpacingRange.lowerBound, s)) : 1.0
+    }
     public static func clampCoverZoom(_ z: Double) -> Double {
         z.isFinite ? min(coverZoomRange.upperBound, max(coverZoomRange.lowerBound, z)) : 1.0
     }
@@ -218,7 +227,8 @@ public struct DiscLayer: Sendable, Hashable, Identifiable {
                 roll3DDeg: Double = 0, depthScale: Double = 1, zOffsetMm: Double = 0, curveAroundDisc: Bool = false,
                 curveStrength: Double = 1, isVisible: Bool = true, carrierPeriodUm: Double = 1.19,
                 spectralTint: LayerSpectralTint = .neutral, stereoViewMask: UInt8 = 0xFF, repeatCount: Int = 1,
-                symmetryMode: SymmetryMode? = nil, fillMode: LayerFillMode = .ring, coverZoom: Double = 1.0) {
+                symmetryMode: SymmetryMode? = nil, symmetrySpacing: Double = 1.0,
+                fillMode: LayerFillMode = .ring, coverZoom: Double = 1.0) {
         let clampedRepeat = Self.clampRepeat(repeatCount)
         let mode = symmetryMode ?? (clampedRepeat > 1 ? .radial : .none)
         self.symmetryMode = mode
@@ -227,6 +237,7 @@ public struct DiscLayer: Sendable, Hashable, Identifiable {
         case .radial: self.repeatCount = clampedRepeat < 2 ? 6 : clampedRepeat
         case .kaleidoscope: self.repeatCount = clampedRepeat < 2 ? 6 : min(8, clampedRepeat)
         }
+        self.symmetrySpacing = Self.clampSymmetrySpacing(symmetrySpacing)
         self.id = id
         self.name = name
         self.content = content
@@ -315,10 +326,14 @@ public struct DiscLayer: Sendable, Hashable, Identifiable {
     public mutating func setSymmetryMode(_ mode: SymmetryMode, nudgeOffAxis: Bool = true) {
         symmetryMode = mode
         switch mode {
-        case .none, .mirrorX, .mirrorY, .quad:
+        case .none:
+            repeatCount = 1
+            symmetrySpacing = 1.0
+        case .mirrorX, .mirrorY, .quad:
             repeatCount = 1
         case .radial:
             repeatCount = repeatCount < 2 ? 6 : min(12, repeatCount)
+            symmetrySpacing = min(1.0, symmetrySpacing)
         case .kaleidoscope:
             repeatCount = repeatCount < 2 ? 6 : min(8, repeatCount)
         }
@@ -349,33 +364,84 @@ public struct DiscLayer: Sendable, Hashable, Identifiable {
         let a = Self.normalizedAngle(angleDeg)
         let r = rotationDeg
         let n = Self.normalizedAngle
+        let s = Self.clampSymmetrySpacing(symmetrySpacing)
+        let isDefaultSpacing = abs(s - 1.0) < 1e-6
+
+        /// Shortest signed angular delta from `origin` to `angle` in `(-180, 180]`.
+        func signedDelta(_ angle: Double, from origin: Double) -> Double {
+            var d = (angle - origin).truncatingRemainder(dividingBy: 360)
+            if d > 180 { d -= 360 }
+            if d <= -180 { d += 360 }
+            return d
+        }
+
         var raw: [LayerSymmetryInstance]
         switch symmetryMode {
         case .none:
             raw = [LayerSymmetryInstance(angleDeg: a, rotationDeg: r)]
         case .mirrorX:
-            raw = [LayerSymmetryInstance(angleDeg: a, rotationDeg: r),
-                   LayerSymmetryInstance(angleDeg: n(180 - a), mirrorLocalX: true, rotationDeg: -r)]
+            if isDefaultSpacing {
+                raw = [LayerSymmetryInstance(angleDeg: a, rotationDeg: r),
+                       LayerSymmetryInstance(angleDeg: n(180 - a), mirrorLocalX: true, rotationDeg: -r)]
+            } else {
+                let axis = (a <= 180) ? 90.0 : 270.0
+                let d = min(89.5, max(-89.5, signedDelta(a, from: axis) * s))
+                let a1 = n(axis + d)
+                raw = [LayerSymmetryInstance(angleDeg: a1, rotationDeg: r),
+                       LayerSymmetryInstance(angleDeg: n(180 - a1), mirrorLocalX: true, rotationDeg: -r)]
+            }
         case .mirrorY:
-            raw = [LayerSymmetryInstance(angleDeg: a, rotationDeg: r),
-                   LayerSymmetryInstance(angleDeg: n(-a), mirrorLocalX: true, flipArc: true, rotationDeg: -r)]
+            if isDefaultSpacing {
+                raw = [LayerSymmetryInstance(angleDeg: a, rotationDeg: r),
+                       LayerSymmetryInstance(angleDeg: n(-a), mirrorLocalX: true, flipArc: true, rotationDeg: -r)]
+            } else {
+                let axis = (a <= 90 || a >= 270) ? 0.0 : 180.0
+                let d = min(89.5, max(-89.5, signedDelta(a, from: axis) * s))
+                let a1 = n(axis + d)
+                raw = [LayerSymmetryInstance(angleDeg: a1, rotationDeg: r),
+                       LayerSymmetryInstance(angleDeg: n(-a1), mirrorLocalX: true, flipArc: true, rotationDeg: -r)]
+            }
         case .quad:
-            raw = [LayerSymmetryInstance(angleDeg: a, rotationDeg: r),
-                   LayerSymmetryInstance(angleDeg: n(180 - a), mirrorLocalX: true, rotationDeg: -r),
-                   LayerSymmetryInstance(angleDeg: n(-a), mirrorLocalX: true, flipArc: true, rotationDeg: -r),
-                   LayerSymmetryInstance(angleDeg: n(180 + a), flipArc: true, rotationDeg: r)]
+            if isDefaultSpacing {
+                raw = [LayerSymmetryInstance(angleDeg: a, rotationDeg: r),
+                       LayerSymmetryInstance(angleDeg: n(180 - a), mirrorLocalX: true, rotationDeg: -r),
+                       LayerSymmetryInstance(angleDeg: n(-a), mirrorLocalX: true, flipArc: true, rotationDeg: -r),
+                       LayerSymmetryInstance(angleDeg: n(180 + a), flipArc: true, rotationDeg: r)]
+            } else {
+                let axis = (a <= 180) ? 90.0 : 270.0
+                let d = min(88.5, max(-88.5, signedDelta(a, from: axis) * s))
+                let a1 = n(axis + d)
+                raw = [LayerSymmetryInstance(angleDeg: a1, rotationDeg: r),
+                       LayerSymmetryInstance(angleDeg: n(180 - a1), mirrorLocalX: true, rotationDeg: -r),
+                       LayerSymmetryInstance(angleDeg: n(-a1), mirrorLocalX: true, flipArc: true, rotationDeg: -r),
+                       LayerSymmetryInstance(angleDeg: n(180 + a1), flipArc: true, rotationDeg: r)]
+            }
         case .radial:
             let count = max(1, repeatCount)
+            let radialSpacing = min(1.0, s)
+            let step = (360.0 / Double(count)) * radialSpacing
             raw = (0..<count).map {
-                LayerSymmetryInstance(angleDeg: n(a + 360 * Double($0) / Double(count)), rotationDeg: r)
+                LayerSymmetryInstance(angleDeg: n(a + Double($0) * step), rotationDeg: r)
             }
         case .kaleidoscope:
             let folds = max(2, min(8, repeatCount))
             let step = 360.0 / Double(folds)
+            let half = step * 0.5
+            let aEff: Double
+            if isDefaultSpacing {
+                aEff = a
+            } else {
+                let foldIndex = floor(a / step)
+                let local = a - foldIndex * step
+                let wedgeCenter = local <= half ? 0.0 : step
+                let delta = local - wedgeCenter
+                let scaled = min(half - 0.8, max(-(half - 0.8), delta * s))
+                aEff = n(foldIndex * step + wedgeCenter + scaled)
+            }
             raw = []
             for k in 0..<folds {
-                raw.append(LayerSymmetryInstance(angleDeg: n(a + Double(k) * step), rotationDeg: r))
-                raw.append(LayerSymmetryInstance(angleDeg: n(Double(k) * step - a), mirrorLocalX: true, rotationDeg: -r))
+                raw.append(LayerSymmetryInstance(angleDeg: n(aEff + Double(k) * step), rotationDeg: r))
+                raw.append(LayerSymmetryInstance(angleDeg: n(Double(k) * step - aEff), mirrorLocalX: true, rotationDeg: -r))
             }
         }
         var out: [LayerSymmetryInstance] = []
@@ -419,6 +485,8 @@ public struct DiscLayer: Sendable, Hashable, Identifiable {
     }
 
     /// Mesh in disc millimetres including every symmetry copy.
+    /// Places each distinct `(mirrorLocalX, flipArc, rotationDeg)` template once at
+    /// `angleDeg = 0` and expands all copies via rigid Z-rotation (exact for circular arcs).
     public func placedMesh(local: TriangleMesh? = nil) -> TriangleMesh {
         let base = local ?? localMesh()
         if fillMode == .cover && kind != .curvedText3D {
@@ -428,20 +496,47 @@ public struct DiscLayer: Sendable, Hashable, Identifiable {
         if base.isEmpty || (instances.count == 1 && !instances[0].mirrorLocalX && !instances[0].flipArc) {
             return placedSingle(local: base)
         }
-        let mirroredBase = (kind != .curvedText3D && instances.contains(where: \.mirrorLocalX)) ? base.mirroredX() : .empty
-        var out = TriangleMesh()
-        for inst in instances {
-            var copy = self
-            copy.angleDeg = inst.angleDeg
-            copy.rotationDeg = inst.rotationDeg
-            if inst.flipArc, case .curvedText3D(var spec) = copy.content {
-                spec.flipForBottomArc.toggle()
-                copy.content = .curvedText3D(spec)
-            }
-            let mesh = (inst.mirrorLocalX && kind != .curvedText3D) ? mirroredBase : base
-            out.append(copy.placedSingle(local: mesh))
+
+        struct TemplateKey: Hashable {
+            let mirrorLocalX: Bool
+            let flipArc: Bool
+            let rotationBits: UInt64
         }
-        return out
+
+        var mirroredBase: TriangleMesh?
+        var templateInfoByKey: [TemplateKey: (index: Int, baseAngleDeg: Double)] = [:]
+        var templates: [TriangleMesh] = []
+        var placements: [(templateIndex: Int, angleDeg: Double)] = []
+        placements.reserveCapacity(instances.count)
+
+        for inst in instances {
+            let mirror = kind != .curvedText3D && inst.mirrorLocalX
+            let flip = kind == .curvedText3D && inst.flipArc
+            let key = TemplateKey(mirrorLocalX: mirror, flipArc: flip, rotationBits: inst.rotationDeg.bitPattern)
+            if let existing = templateInfoByKey[key] {
+                placements.append((existing.index, inst.angleDeg - existing.baseAngleDeg))
+            } else {
+                var copy = self
+                copy.angleDeg = inst.angleDeg
+                copy.rotationDeg = inst.rotationDeg
+                if flip, case .curvedText3D(var spec) = copy.content {
+                    spec.flipForBottomArc.toggle()
+                    copy.content = .curvedText3D(spec)
+                }
+                let src: TriangleMesh
+                if mirror {
+                    if mirroredBase == nil { mirroredBase = base.mirroredX() }
+                    src = mirroredBase!
+                } else {
+                    src = base
+                }
+                let tmplIdx = templates.count
+                templates.append(copy.placedSingle(local: src))
+                templateInfoByKey[key] = (tmplIdx, inst.angleDeg)
+                placements.append((tmplIdx, 0))
+            }
+        }
+        return TriangleMesh.instancedAboutZ(templates: templates, instances: placements)
     }
 
     /// One copy at `angleDeg` (disc mm, XY on the disc, +Z above the label).
@@ -454,17 +549,20 @@ public struct DiscLayer: Sendable, Hashable, Identifiable {
             mesh = mesh.affine(scale: SIMD3(1, 1, Float(depthScale)), rotationZDeg: Float(rotationDeg))
             mesh = CurvedText3D.bendOntoDiscArc(mesh, spec: spec, radiusMm: radiusMm, centerAngleDeg: angleDeg,
                                                 curveStrength: strength)
-            if abs(zOffsetMm) > 1e-9 { mesh = mesh.affine(translation: SIMD3(0, 0, Float(zOffsetMm))) }
+            if abs(zOffsetMm) > 1e-9 {
+                let dz = Float(zOffsetMm)
+                mesh.positions = mesh.positions.map { SIMD3($0.x, $0.y, $0.z + dz) }
+            }
             return mesh
         case .model3D, .design2D:
-            if case .model3D = content,
-               abs(yaw3DDeg) > 1e-9 || abs(pitch3DDeg) > 1e-9 || abs(roll3DDeg) > 1e-9 {
-                let euler = simd_float4x4.rotationZ(Float(roll3DDeg * .pi / 180))
-                    * simd_float4x4.rotationX(Float(pitch3DDeg * .pi / 180))
-                    * simd_float4x4.rotationY(Float(yaw3DDeg * .pi / 180))
-                mesh = mesh.transformed(euler)
-            }
             if fillMode == .cover {
+                if case .model3D = content,
+                   abs(yaw3DDeg) > 1e-9 || abs(pitch3DDeg) > 1e-9 || abs(roll3DDeg) > 1e-9 {
+                    let euler = simd_float4x4.rotationZ(Float(roll3DDeg * .pi / 180))
+                        * simd_float4x4.rotationX(Float(pitch3DDeg * .pi / 180))
+                        * simd_float4x4.rotationY(Float(yaw3DDeg * .pi / 180))
+                    mesh = mesh.transformed(euler)
+                }
                 let (lo, hi) = mesh.bounds
                 let size = hi - lo
                 let centerXY = SIMD2<Float>((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5)
@@ -488,11 +586,36 @@ public struct DiscLayer: Sendable, Hashable, Identifiable {
                 }
                 return mesh
             }
+            // Fuse Euler + scale + rotationZ into a single matrix pass and rest Z in place
+            // (bendMeshOntoDiscArc recalculates the final bent surface normals once).
             let s = Float(scale)
-            mesh = mesh.affine(scale: SIMD3(s, s, s * Float(depthScale)), rotationZDeg: Float(rotationDeg))
-            // Rest the model on the label surface, then apply optional signed Z staging offset.
-            let minZ = mesh.bounds.min.z
-            mesh = mesh.affine(translation: SIMD3(0, 0, -minZ + Float(zOffsetMm)))
+            var m = simd_float4x4.rotationZ(Float(rotationDeg * .pi / 180))
+                * simd_float4x4.scale(SIMD3(s, s, s * Float(depthScale)))
+            if case .model3D = content,
+               abs(yaw3DDeg) > 1e-9 || abs(pitch3DDeg) > 1e-9 || abs(roll3DDeg) > 1e-9 {
+                let euler = simd_float4x4.rotationZ(Float(roll3DDeg * .pi / 180))
+                    * simd_float4x4.rotationX(Float(pitch3DDeg * .pi / 180))
+                    * simd_float4x4.rotationY(Float(yaw3DDeg * .pi / 180))
+                m = m * euler
+            }
+            var minZ = Float.infinity
+            let count = mesh.positions.count
+            var transformedPos = [SIMD3<Float>](unsafeUninitializedCapacity: count) { buf, written in
+                mesh.positions.withUnsafeBufferPointer { sp in
+                    for i in 0..<count {
+                        let v = m * SIMD4(sp[i], 1)
+                        let p = SIMD3(v.x, v.y, v.z)
+                        if p.z < minZ { minZ = p.z }
+                        buf[i] = p
+                    }
+                }
+                written = count
+            }
+            let dz = -minZ + Float(zOffsetMm)
+            if abs(dz) > 1e-6 {
+                for i in 0..<count { transformedPos[i].z += dz }
+            }
+            mesh.positions = transformedPos
             return bendMeshOntoDiscArc(mesh, placement: DiscArcPlacement(
                 radiusMm: radiusMm, centerAngleDeg: angleDeg, curveStrength: strength))
         }

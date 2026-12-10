@@ -588,6 +588,7 @@ public struct DiscDesignAgentClient: Sendable {
                 imageURLs: imageURLs,
                 additionalReadableDir: visualPack?.directoryURL,
                 modelOverride: cfg.modelOverride.isEmpty ? nil : cfg.modelOverride,
+                effort: "low",
                 timeoutSeconds: 150
             )
             await onDelta(raw)

@@ -6,6 +6,7 @@ import SwiftUI
 struct HoloDiscApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var model = StudioModel.shared
+    @State private var appearance = AppearanceManager.shared
 
     var body: some Scene {
         // One studio, one window. A unique `Window` (not a `WindowGroup`): opening a project
@@ -13,7 +14,7 @@ struct HoloDiscApp: App {
         Window("HoloDisc", id: "studio") {
             ContentView(model: model)
                 .frame(minWidth: 1120, minHeight: 700)
-                .preferredColorScheme(.dark)
+                .onAppear { appearance.applyCurrentAppearance() }
         }
         .defaultSize(width: 1460, height: 900)
         .windowToolbarStyle(.unified)
@@ -25,6 +26,8 @@ struct HoloDiscApp: App {
             // File: project documents first (⌘N replaces "New Window" — one
             // studio window), then creation actions, save, import / export.
             CommandGroup(replacing: .newItem) {
+                Button("Home") { model.returnToHome() }.keyboardShortcut("h", modifiers: [.command, .shift])
+                Divider()
                 Button("New Project") { model.newProject() }.keyboardShortcut("n")
                 Button("Open…") { model.openProject() }.keyboardShortcut("o")
                 Menu("Open Recent") {
@@ -37,7 +40,15 @@ struct HoloDiscApp: App {
                 Divider()
                 Button("Add Curved Text") { model.addCurvedText() }.keyboardShortcut("t", modifiers: [.command, .shift])
                 Menu("Add Shape") {
-                    ForEach(ParametricShape.allCases) { shape in Button(shape.label) { model.addShape(shape) } }
+                    ForEach(ParametricShape.standardShapes) { shape in
+                        Button(shape.label) { model.addShape(shape) }
+                    }
+                    Divider()
+                    Section("Platonic Solids") {
+                        ForEach(ParametricShape.platonicSolids) { shape in
+                            Button(shape.label) { model.addShape(shape) }
+                        }
+                    }
                 }
                 Button("Photo → 3D Hologram (Depth Pro 2)…") { model.openDepthStudio() }
                     .keyboardShortcut("d", modifiers: [.command, .shift])
@@ -95,7 +106,10 @@ struct HoloDiscApp: App {
                     .keyboardShortcut("i", modifiers: [.option, .command])
                 Divider()
                 ForEach(Array(StudioMode.allCases.enumerated()), id: \.element) { i, mode in
-                    Button(mode.label) { model.mode = mode }.keyboardShortcut(KeyEquivalent(Character("\(i + 1)")))
+                    Button { model.mode = mode } label: {
+                        Label(mode.label, systemImage: mode.symbol)
+                    }
+                    .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")))
                 }
                 Divider()
                 Button("AI Disc Designer") { model.openDesignAgent() }.keyboardShortcut("k")
@@ -106,7 +120,7 @@ struct HoloDiscApp: App {
         }
         Settings {
             ConnectionsSettingsView(model: model)
-                .preferredColorScheme(.dark)
+                .onAppear { appearance.applyCurrentAppearance() }
         }
     }
 }
@@ -114,7 +128,9 @@ struct HoloDiscApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        AppearanceManager.shared.applyCurrentAppearance()
         AppIconManager.shared.applyCurrentIcon()
+        GoogleFontLibrary.shared.registerCachedFonts()
         NSApp.activate(ignoringOtherApps: true)
         StudioSnapshotQA.runIfRequested()
     }
@@ -168,12 +184,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
-/// Window title `Midnight Mixtape — Saved`. Isolated so edits don't re-evaluate the whole window.
-private struct DocumentTitle: View {
-    let model: StudioModel
+/// Hides the window title from the toolbar next to Undo/Redo since the disc name lives in the sidebar.
+private struct HiddenToolbarTitle: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content
+                .navigationTitle("")
+                .toolbar(removing: .title)
+        } else {
+            content.navigationTitle("")
+        }
+    }
+}
 
-    var body: some View {
-        Color.clear.navigationTitle(model.windowTitle)
+/// Removes the opaque titlebar strip so full-bleed stage and inspector chrome meet seamlessly.
+private struct HiddenWindowToolbarBackground: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        } else {
+            content.toolbarBackground(.hidden, for: .windowToolbar)
+        }
+    }
+}
+
+private extension ToolbarContent {
+    @ToolbarContentBuilder
+    func hideSharedToolbarBackground() -> some ToolbarContent {
+        if #available(macOS 26.0, *) {
+            self.sharedBackgroundVisibility(.hidden)
+        } else {
+            self
+        }
     }
 }
 
@@ -182,30 +224,40 @@ struct ContentView: View {
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $model.columnVisibility) {
-            SidebarView(model: model)
-                .navigationSplitViewColumnWidth(min: 224, ideal: 248, max: 276)
-        } detail: {
-            DiscCanvas(model: model)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .navigationSplitViewStyle(.balanced)
-        .inspector(isPresented: $model.showInspector) {
-            InspectorView(model: model)
-                .inspectorColumnWidth(min: 296, ideal: 310, max: 344)
-                .toolbar {
-                    if #available(macOS 26.0, *) {
-                        ToolbarSpacer(.flexible, placement: .primaryAction)
-                    }
-                    ToolbarItem(placement: .primaryAction) {
-                        inspectorToggleButton
-                    }
+        Group {
+            if model.showHome {
+                HomeView(model: model)
+                    .modifier(HiddenWindowToolbarBackground())
+                    .modifier(HiddenToolbarTitle())
+            } else {
+                NavigationSplitView(columnVisibility: $model.columnVisibility) {
+                    SidebarView(model: model)
+                        .navigationSplitViewColumnWidth(min: 224, ideal: 248, max: 276)
+                } detail: {
+                    DiscCanvas(model: model)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .modifier(HiddenWindowToolbarBackground())
+                        .toolbar { toolbar }
+                        .modifier(HiddenToolbarTitle())
                 }
+                .navigationSplitViewStyle(.balanced)
+                .inspector(isPresented: $model.showInspector) {
+                    InspectorView(model: model)
+                        .inspectorColumnWidth(310)
+                        .modifier(HiddenWindowToolbarBackground())
+                        .toolbar {
+                            if #available(macOS 26.0, *) {
+                                ToolbarSpacer(.flexible, placement: .primaryAction)
+                            }
+                            ToolbarItem(placement: .primaryAction) {
+                                inspectorToggleButton
+                            }
+                        }
+                }
+                .background { StudioKeyMonitor(model: model) }
+            }
         }
         .tint(Theme.accent)
-        .toolbar { toolbar }
-        .background { DocumentTitle(model: model) }
-        .background { StudioKeyMonitor(model: model) }
         .sheet(isPresented: $model.showBurnSheet) { BurnSheetView(model: model) }
         .sheet(isPresented: $model.showMeshySheet) { MeshySheet(model: model) }
         .sheet(isPresented: $model.showDepthSheet) { DepthHologramSheet(model: model) }
@@ -235,20 +287,7 @@ struct ContentView: View {
             .help("Redo (⇧⌘Z)")
         }
 
-        ToolbarItem(placement: .principal) {
-            Picker("Mode", selection: $model.mode) {
-                ForEach(StudioMode.allCases) { mode in
-                    Text(mode.label).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-            .frame(width: 248)
-            .help("Design · Animate · Mixtape (⌘1 ⌘2 ⌘3)")
-        }
-
-        ToolbarItemGroup(placement: .primaryAction) {
-            DriveStatusMenu(model: model)
-
+        ToolbarItem(placement: .navigation) {
             Menu {
                 Button { model.showZoetropeSheet = true } label: {
                     Label("Zoetrope Decal…", systemImage: "record.circle")
@@ -256,38 +295,51 @@ struct ContentView: View {
                 Button { model.exportISO() } label: {
                     Label("Export .iso…", systemImage: "square.and.arrow.down")
                 }
+                .disabled(model.isBurning)
+
                 Button { model.openSavedAssets() } label: {
-                    Label("Saved 3D Assets…", systemImage: "tray.full")
+                    Label("Saved 3D Assets…", systemImage: "tray")
                 }
                 .disabled(model.isGenerating)
+
                 Divider()
+
                 Button { model.showOnboardingSheet = true } label: {
                     Label("Connect Agents…", systemImage: "sparkles")
                 }
-                Button { openSettings() } label: {
-                    Label("Connections & Models…", systemImage: "gearshape")
-                }
             } label: {
-                Label("Tools", systemImage: "ellipsis.circle")
+                Label("More Tools", systemImage: "ellipsis.circle")
             }
             .menuIndicator(.hidden)
-            .help("Zoetrope Decal, Export ISO, and Agents")
+            .help("Export ISO, Zoetrope Decal, Saved 3D Assets, and Connect Agents")
+        }
 
-            Button { model.showBurnSheet = true } label: {
-                HStack(spacing: 5) {
-                    Text("Burn Disc")
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 11, weight: .bold))
+        ToolbarItem(placement: .principal) {
+            StudioModePicker(selection: $model.mode)
+                .help("Design · Animate · Mixtape (⌘1 ⌘2 ⌘3)")
+        }
+        .hideSharedToolbarBackground()
+
+        if #available(macOS 26.0, *) {
+            ToolbarSpacer(.flexible)
+        }
+
+        ToolbarItem(placement: .primaryAction) {
+            HStack(spacing: 8) {
+                if model.connectedDrive != nil {
+                    DriveStatusMenu(model: model)
+                }
+
+                BurnDiscToolbarButton {
+                    model.showBurnSheet = true
                 }
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Theme.accent)
-            .help("Burn Disc to BD-R Drive (⌘B)")
         }
+        .hideSharedToolbarBackground()
 
         if !model.showInspector {
             if #available(macOS 26.0, *) {
-                ToolbarSpacer(.flexible, placement: .primaryAction)
+                ToolbarSpacer(.fixed, placement: .primaryAction)
             }
 
             ToolbarItem(placement: .primaryAction) {
@@ -301,6 +353,89 @@ struct ContentView: View {
             Label("Inspector", systemImage: "sidebar.trailing")
         }
         .help(model.showInspector ? "Hide Inspector (⌥⌘I)" : "Show Inspector (⌥⌘I)")
+    }
+}
+
+/// Toolbar segmented mode switcher showing both SF Symbol icons and titles
+/// rendered with native macOS 26 Liquid Glass (and translucent material fallback on macOS 14–15).
+private struct StudioModePicker: View {
+    @Binding var selection: StudioMode
+    @State private var hovered: StudioMode?
+    @Namespace private var glassNamespace
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let buttons = HStack(spacing: 2) {
+            ForEach(StudioMode.allCases) { mode in
+                let active = selection == mode
+                let isHovered = hovered == mode
+                Button {
+                    if reduceMotion {
+                        selection = mode
+                    } else {
+                        withAnimation(.snappy(duration: 0.22, extraBounce: 0.04)) {
+                            selection = mode
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: mode.symbol)
+                            .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                            .foregroundStyle(active ? Theme.accent : (isHovered ? .primary : .secondary))
+                        Text(mode.label)
+                            .font(.system(size: 12, weight: active ? .semibold : .medium))
+                            .foregroundStyle(active || isHovered ? .primary : .secondary)
+                    }
+                    .padding(.horizontal, 11)
+                    .frame(height: 24)
+                    .background {
+                        if active {
+                            if #available(macOS 26.0, *), !reduceTransparency {
+                                Capsule()
+                                    .fill(Theme.surfaceElevated)
+                                    .glassEffect(.regular.tint(Theme.surfaceHover).interactive(), in: .capsule)
+                                    .glassEffectID("studio-mode-active", in: glassNamespace)
+                            } else {
+                                Capsule()
+                                    .fill(Theme.surfaceHover)
+                                    .overlay(Capsule().strokeBorder(Theme.lineStrong, lineWidth: 0.75))
+                                    .matchedGeometryEffect(id: "studio-mode-active", in: glassNamespace)
+                            }
+                        } else if isHovered {
+                            Capsule()
+                                .fill(Theme.surfaceSubtle)
+                        }
+                    }
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .onHover { on in
+                    if on {
+                        hovered = mode
+                    } else if hovered == mode {
+                        hovered = nil
+                    }
+                }
+            }
+        }
+        .padding(2)
+
+        if reduceTransparency {
+            buttons
+                .background(Theme.panel, in: Capsule())
+                .overlay(Capsule().strokeBorder(Theme.lineStrong, lineWidth: 0.75))
+        } else if #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: 2) {
+                buttons
+                    .glassEffect(.regular, in: .capsule)
+                    .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 0.75))
+            }
+        } else {
+            buttons
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 0.75))
+        }
     }
 }
 
@@ -390,6 +525,57 @@ private struct StudioKeyMonitor: NSViewRepresentable {
     }
 }
 
+// MARK: - Primary Burn Disc Liquid Glass Control
+
+private struct BurnDiscToolbarButton: View {
+    let action: () -> Void
+    @State private var hovered = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text("Burn Disc")
+                    .font(.system(size: 12.5, weight: .semibold))
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 10.5, weight: .bold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 13)
+            .frame(height: 28)
+            .modifier(BurnCapsuleGlassModifier(hovered: hovered, reduceTransparency: reduceTransparency))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help("Burn Disc to BD-R Drive (⌘B)")
+    }
+}
+
+private struct BurnCapsuleGlassModifier: ViewModifier {
+    let hovered: Bool
+    let reduceTransparency: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        let baseTint = Theme.accent.opacity(hovered ? 0.96 : 0.86)
+        if reduceTransparency {
+            content
+                .background(baseTint, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.75))
+        } else if #available(macOS 26.0, *) {
+            content
+                .background(baseTint, in: Capsule())
+                .glassEffect(.regular.tint(Theme.accent.opacity(hovered ? 0.55 : 0.42)).interactive(), in: .capsule)
+                .overlay(Capsule().strokeBorder(Color.white.opacity(hovered ? 0.34 : 0.22), lineWidth: 0.75))
+        } else {
+            content
+                .background(baseTint, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.white.opacity(hovered ? 0.30 : 0.20), lineWidth: 0.75))
+        }
+    }
+}
+
 // MARK: - Drive Status Toolbar Menu
 
 /// Quiet optical-drive status in the toolbar: status dot + concise label,
@@ -397,10 +583,22 @@ private struct StudioKeyMonitor: NSViewRepresentable {
 struct DriveStatusMenu: View {
     @Bindable var model: StudioModel
 
-    private var tone: Color {
-        if model.driveProbe?.ready == true && !model.selectedDrive.isVirtual { return Theme.ok }
-        if model.connectedDrive != nil { return model.isProbingDrive ? Theme.accent : Theme.warn }
-        return Theme.textFaint
+    private var dotColor: NSColor {
+        if model.driveProbe?.ready == true && !model.selectedDrive.isVirtual { return .systemGreen }
+        if model.connectedDrive != nil { return model.isProbingDrive ? .controlAccentColor : .systemOrange }
+        return .tertiaryLabelColor
+    }
+
+    private var statusDotImage: NSImage {
+        let size = NSSize(width: 7, height: 7)
+        let color = dotColor
+        let img = NSImage(size: size, flipped: false) { rect in
+            color.setFill()
+            NSBezierPath(ovalIn: rect).fill()
+            return true
+        }
+        img.isTemplate = false
+        return img
     }
 
     private var label: String {
@@ -449,19 +647,43 @@ struct DriveStatusMenu: View {
             Button("Eject Disc") { model.ejectDisc() }
                 .disabled(model.connectedDrive == nil || model.isBurning || model.isEjecting)
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "circle.fill")
-                    .font(.system(size: 7))
-                    .foregroundStyle(tone)
+            HStack(spacing: 6) {
+                Image(nsImage: statusDotImage)
                 Text(label)
                     .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 4)
+            .padding(.horizontal, 10)
+            .frame(height: 28)
+            .modifier(DriveCapsuleGlassModifier())
+            .contentShape(Capsule())
         }
+        .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
         .help(helpText)
         .accessibilityLabel("Optical drive status: \(label)")
+    }
+}
+
+private struct DriveCapsuleGlassModifier: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if reduceTransparency {
+            content
+                .background(Theme.panel, in: Capsule())
+                .overlay(Capsule().strokeBorder(Theme.lineStrong, lineWidth: 0.75))
+        } else if #available(macOS 26.0, *) {
+            content
+                .glassEffect(.regular.interactive(), in: .capsule)
+                .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 0.75))
+        } else {
+            content
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 0.75))
+        }
     }
 }

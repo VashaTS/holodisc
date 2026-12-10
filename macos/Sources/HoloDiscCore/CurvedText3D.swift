@@ -85,9 +85,19 @@ public enum CurvedText3D {
             fonts[key] = font
             return font
         }
+        func clear() {
+            lock.lock()
+            defer { lock.unlock() }
+            fonts.removeAll(keepingCapacity: true)
+        }
     }
 
     private static let fontCache = FontCache()
+
+    /// Clears cached CoreText font handles (call after registering a newly downloaded font).
+    public static func clearFontCache() {
+        fontCache.clear()
+    }
 
     public static func font(family: String, style: String?, size: CGFloat) -> CTFont {
         fontCache.font(family: family, style: style, size: size) {
@@ -95,8 +105,24 @@ public enum CurvedText3D {
             if let style, !style.isEmpty { attributes[kCTFontStyleNameAttribute] = style }
             let descriptor = CTFontDescriptorCreateWithAttributes(attributes as CFDictionary)
             var font = CTFontCreateWithFontDescriptor(descriptor, size, nil)
-            // An unknown style silently falls back; retry family-only so the family still wins.
-            if style != nil, (CTFontCopyFamilyName(font) as String) != family {
+            // An unknown style silently falls back; try common weight aliases before family-only.
+            if let style, !style.isEmpty, (CTFontCopyFamilyName(font) as String) != family {
+                let fallbacks: [String] = switch style {
+                case "Heavy", "Black": ["Black", "ExtraBold", "Bold"]
+                case "Medium": ["Medium", "SemiBold", "Regular"]
+                case "Light": ["Light", "ExtraLight", "Regular"]
+                default: ["Bold", "Regular"]
+                }
+                for candidate in fallbacks {
+                    let altDesc = CTFontDescriptorCreateWithAttributes([
+                        kCTFontFamilyNameAttribute: family,
+                        kCTFontStyleNameAttribute: candidate,
+                    ] as CFDictionary)
+                    let alt = CTFontCreateWithFontDescriptor(altDesc, size, nil)
+                    if (CTFontCopyFamilyName(alt) as String) == family {
+                        return alt
+                    }
+                }
                 let plain = CTFontDescriptorCreateWithAttributes([kCTFontFamilyNameAttribute: family] as CFDictionary)
                 font = CTFontCreateWithFontDescriptor(plain, size, nil)
             }

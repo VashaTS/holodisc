@@ -103,6 +103,12 @@ public enum MeshyModelType: String, Sendable, Codable, CaseIterable, Identifiabl
     case standard, smartTopology = "smart-topology"
     public var id: String { rawValue }
     public var label: String { self == .standard ? "Standard" : "Smart Topology" }
+    public var tooltip: String {
+        switch self {
+        case .standard: "Dense sculpted mesh with fine surface detail"
+        case .smartTopology: "Cleaner, lighter mesh with crisp edges and fewer polygons"
+        }
+    }
 }
 
 public struct MeshyTextTo3DRequest: Encodable, Sendable, Equatable {
