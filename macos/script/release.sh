@@ -1,27 +1,39 @@
 #!/usr/bin/env bash
-# Build, optionally Developer-ID sign + Apple-notarize, zip, and checksum a Release HoloDisc.app.
+# Build, optionally Developer-ID sign + Apple-notarize, and package HoloDisc for macOS:
+#   - HoloDisc-<ver>-macOS-<arch>.pkg  (double-click native macOS installer → /Applications + auto-launch)
+#   - HoloDisc-<ver>-macOS-<arch>.dmg  (clean single-icon DMG — double-click HoloDisc.app → 1-click Install & Open)
+#   - HoloDisc-<ver>-macOS-<arch>.zip  (direct archive for CLI / Homebrew / fallback)
+#   - SHA256SUMS.txt
 #
 # Usage:
-#   ./script/release.sh                     # Ad-hoc signed zip + SHA256SUMS.txt in dist/
+#   ./script/release.sh
 #   DEVELOPER_ID_APP="Developer ID Application: Name (TEAMID)" \
+#     DEVELOPER_ID_INSTALLER="Developer ID Installer: Name (TEAMID)" \
 #     NOTARY_PROFILE="holodisc-notary" \
-#     ./script/release.sh                   # Hardened Runtime + notarized + stapled release
+#     ./script/release.sh
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/HoloDisc.app"
+WORK_DIR="$(mktemp -d /tmp/holodisc-release.XXXXXX)"
+cleanup() { rm -rf "$WORK_DIR"; }
+trap cleanup EXIT
 
 echo "▸ Building Release HoloDisc.app"
 "$ROOT_DIR/script/build_and_run.sh" --build-only --release
 
 VERSION="$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$APP_BUNDLE/Contents/Info.plist")"
 ARCH="$(uname -m)"
+PKG_NAME="HoloDisc-${VERSION}-macOS-${ARCH}.pkg"
+DMG_NAME="HoloDisc-${VERSION}-macOS-${ARCH}.dmg"
 ZIP_NAME="HoloDisc-${VERSION}-macOS-${ARCH}.zip"
+PKG_PATH="$DIST_DIR/$PKG_NAME"
+DMG_PATH="$DIST_DIR/$DMG_NAME"
 ZIP_PATH="$DIST_DIR/$ZIP_NAME"
 
 if [ -n "${DEVELOPER_ID_APP:-}" ]; then
-  echo "▸ Signing with Developer ID (Hardened Runtime + timestamp)"
+  echo "▸ Signing HoloDisc.app with Developer ID (Hardened Runtime + timestamp)"
   codesign --force --deep --options runtime --timestamp \
     --sign "$DEVELOPER_ID_APP" "$APP_BUNDLE"
   codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
@@ -29,26 +41,153 @@ else
   echo "▸ Using ad-hoc signature (set DEVELOPER_ID_APP for Developer ID distribution)"
 fi
 
+# 1. Double-click native macOS .pkg installer (installs to /Applications and auto-opens HoloDisc)
+echo "▸ Building double-click installer $PKG_NAME"
+PKG_SCRIPTS="$WORK_DIR/pkg-scripts"
+PKG_RESOURCES="$WORK_DIR/pkg-resources"
+mkdir -p "$PKG_SCRIPTS" "$PKG_RESOURCES"
+
+cat > "$PKG_SCRIPTS/postinstall" <<'POSTINSTALL'
+#!/bin/sh
+# Clear quarantine on freshly installed bundle and launch HoloDisc for the active desktop user.
+/usr/bin/xattr -dr com.apple.quarantine "/Applications/HoloDisc.app" 2>/dev/null || true
+CONSOLE_USER="$(/usr/bin/stat -f '%Su' /dev/console 2>/dev/null || true)"
+if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" != "loginwindow" ]; then
+  /usr/bin/sudo -u "$CONSOLE_USER" /usr/bin/open -a "/Applications/HoloDisc.app" >/dev/null 2>&1 || true
+fi
+exit 0
+POSTINSTALL
+chmod +x "$PKG_SCRIPTS/postinstall"
+
+cat > "$PKG_RESOURCES/welcome.html" <<HTML
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; color: #1d1d1f; margin: 20px 16px; line-height: 1.5; }
+  h1 { font-size: 22px; font-weight: 600; margin: 0 0 8px; }
+  p { font-size: 13px; color: #424245; margin: 0 0 10px; }
+  @media (prefers-color-scheme: dark) {
+    body { color: #f5f5f7; }
+    p { color: #a1a1a6; }
+  }
+</style>
+</head>
+<body>
+  <h1>Install HoloDisc ${VERSION}</h1>
+  <p>Installs HoloDisc Studio into your <strong>Applications</strong> folder and opens it automatically.</p>
+  <p>Design, simulate, and burn real 3D optical diffraction holograms onto standard 25 GB Blu-ray BD-R discs.</p>
+</body>
+</html>
+HTML
+
+cat > "$PKG_RESOURCES/conclusion.html" <<'HTML'
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; color: #1d1d1f; margin: 20px 16px; line-height: 1.5; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 8px; }
+  p { font-size: 13px; color: #424245; margin: 0; }
+  @media (prefers-color-scheme: dark) {
+    body { color: #f5f5f7; }
+    p { color: #a1a1a6; }
+  }
+</style>
+</head>
+<body>
+  <h1>HoloDisc is Ready</h1>
+  <p>HoloDisc has been installed in Applications and launched for you.</p>
+</body>
+</html>
+HTML
+
+COMPONENT_PKG="$WORK_DIR/HoloDisc-component.pkg"
+pkgbuild \
+  --component "$APP_BUNDLE" \
+  --install-location "/Applications" \
+  --identifier "org.holodisc.studio.pkg" \
+  --version "$VERSION" \
+  --scripts "$PKG_SCRIPTS" \
+  "$COMPONENT_PKG" >/dev/null
+
+cat > "$WORK_DIR/distribution.xml" <<XML
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+  <title>HoloDisc ${VERSION}</title>
+  <welcome file="welcome.html" mime-type="text/html" />
+  <conclusion file="conclusion.html" mime-type="text/html" />
+  <options customize="never" require-scripts="false" hostArchitectures="${ARCH}" />
+  <domains enable_localSystem="true" enable_currentUserHome="true" />
+  <choices-outline>
+    <line choice="org.holodisc.studio.choice" />
+  </choices-outline>
+  <choice id="org.holodisc.studio.choice" visible="false">
+    <pkg-ref id="org.holodisc.studio.pkg" />
+  </choice>
+  <pkg-ref id="org.holodisc.studio.pkg" version="${VERSION}" onConclusion="none">HoloDisc-component.pkg</pkg-ref>
+</installer-gui-script>
+XML
+
+rm -f "$PKG_PATH"
+PRODUCTBUILD_ARGS=(
+  --distribution "$WORK_DIR/distribution.xml"
+  --package-path "$WORK_DIR"
+  --resources "$PKG_RESOURCES"
+)
+if [ -n "${DEVELOPER_ID_INSTALLER:-}" ]; then
+  PRODUCTBUILD_ARGS+=(--sign "$DEVELOPER_ID_INSTALLER")
+fi
+productbuild "${PRODUCTBUILD_ARGS[@]}" "$PKG_PATH" >/dev/null
+
+# 2. Clean single-icon DMG (double-click HoloDisc.app → built-in 1-click Install & Open)
+echo "▸ Building single-icon DMG $DMG_NAME"
+DMG_STAGING="$WORK_DIR/dmg-staging"
+mkdir -p "$DMG_STAGING"
+ditto "$APP_BUNDLE" "$DMG_STAGING/HoloDisc.app"
+rm -f "$DMG_PATH"
+hdiutil create \
+  -volname "HoloDisc ${VERSION}" \
+  -srcfolder "$DMG_STAGING" \
+  -ov -format UDZO \
+  -imagekey zlib-level=9 \
+  "$DMG_PATH" >/dev/null
+if [ -n "${DEVELOPER_ID_APP:-}" ]; then
+  codesign --force --timestamp --sign "$DEVELOPER_ID_APP" "$DMG_PATH"
+fi
+
+# 3. Direct zip archive
 rm -f "$ZIP_PATH"
 echo "▸ Packaging $ZIP_NAME"
 ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
 
 if [ -n "${DEVELOPER_ID_APP:-}" ] && [ -n "${NOTARY_PROFILE:-}" ]; then
-  echo "▸ Submitting to Apple Notary Service (profile: $NOTARY_PROFILE)"
+  echo "▸ Submitting artifacts to Apple Notary Service (profile: $NOTARY_PROFILE)"
   xcrun notarytool submit "$ZIP_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
-  echo "▸ Stapling notarization ticket to HoloDisc.app"
   xcrun stapler staple "$APP_BUNDLE"
   xcrun stapler validate "$APP_BUNDLE"
-  # Re-package with stapled ticket embedded
   rm -f "$ZIP_PATH"
   ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
+
+  xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
+  xcrun stapler staple "$DMG_PATH"
+
+  if [ -n "${DEVELOPER_ID_INSTALLER:-}" ]; then
+    xcrun notarytool submit "$PKG_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun stapler staple "$PKG_PATH"
+  fi
 fi
 
 echo "▸ Generating SHA-256 checksums"
 (
   cd "$DIST_DIR"
-  shasum -a 256 "$ZIP_NAME" > SHA256SUMS.txt
+  shasum -a 256 "$PKG_NAME" "$DMG_NAME" "$ZIP_NAME" > SHA256SUMS.txt
 )
 
 cat "$DIST_DIR/SHA256SUMS.txt"
-echo "✓ Release artifact ready: $ZIP_PATH"
+echo "✓ Release installers ready:"
+echo "  - $PKG_PATH (double-click installer)"
+echo "  - $DMG_PATH (double-click app → 1-click Install & Open)"
+echo "  - $ZIP_PATH"

@@ -23,7 +23,7 @@ enum CameraAxisLock: String, CaseIterable, Identifiable {
 
     var symbol: String {
         switch self {
-        case .free: "lock.open"
+        case .free: "camera"
         case .horizontalOnly: "arrow.left.and.right"
         case .verticalOnly: "arrow.up.and.down"
         case .locked: "lock.fill"
@@ -43,12 +43,18 @@ enum CameraAxisLock: String, CaseIterable, Identifiable {
 enum StudioMode: String, CaseIterable, Identifiable {
     case design, animate, mixtape
     var id: String { rawValue }
-    var label: String { rawValue.capitalized }
+    var label: String {
+        switch self {
+        case .design: "Design"
+        case .animate: "Animate"
+        case .mixtape: "Files"
+        }
+    }
     var symbol: String {
         switch self {
         case .design: "paintbrush.pointed"
         case .animate: "film.stack"
-        case .mixtape: "music.note.list"
+        case .mixtape: "folder"
         }
     }
 }
@@ -176,6 +182,11 @@ final class StudioModel {
     var rocking = false
     var snapEnabled = true
     var showGuides = true
+    var referenceGuideImage: NSImage?
+    var referenceGuideName: String?
+    var referenceGuideOpacity: Double = 0.42
+    var referenceGuideRotationDeg: Double = 0
+    var showReferenceGuide = true
     var viewingPreset: ViewingConfigurationPreset = .benchDefault
     var showBowtieGuide = false
     /// Live snap result while a layer is dragged on the disc.
@@ -211,6 +222,25 @@ final class StudioModel {
     var isProbingDrive = false
     var isEjecting = false
     var isBurning = false
+
+    // MARK: Persistent Burn Session (survives closing BurnSheetView for background queue)
+
+    var burnSpeed: BurnSpeed = .x2
+    private(set) var burnProgress: BurnProgress?
+    private(set) var burnProgressReceivedAt = Date()
+    private(set) var burnCancelling = false
+    private(set) var burnPreparing = false
+    private(set) var burnedDrive: OpticalDrive?
+    private(set) var burnedMap: DiscRadialMap?
+    private(set) var burnedViewingInstruction: String?
+    private(set) var burnProjectTitle: String = ""
+    private(set) var burnField: HologramField?
+    private(set) var burnFieldVersion = 0
+    @ObservationIgnored private var burnTask: Task<Void, Never>?
+
+    var isBurnActive: Bool { isBurning || burnTask != nil }
+    var isBurnCompleted: Bool { burnProgress?.stage == .completed }
+    var hasBurnSession: Bool { isBurnActive || burnProgress != nil }
     /// The physical drive the toolbar and Disc menu show and act on: the
     /// selected drive when it is a real one that is still attached, else the
     /// first attached drive. Nil when only the virtual burner exists.
@@ -238,6 +268,7 @@ final class StudioModel {
     var columnVisibility: NavigationSplitViewVisibility = .all
     var exportProgress: Double?
     var inspectorTab: InspectorPanelTab = .inspector
+    var showReviewCouncilPopover = false
     var settingsCategory: SettingsCategory = .agents
     var focusAgentInputToken = 0
     var focusCurvedTextToken = 0
@@ -1391,17 +1422,24 @@ final class StudioModel {
     /// Pick at a normalised view point; returns true when a layer drag begins.
     func beginDiscPress(view v: SIMD2<Double>, aspect: Float) -> Bool {
         guard mode == .design else { return false }
-        // Prefer the lifted 3-D overlay surface the user actually sees, then the disc plane.
-        var candidates: [Double] = []
-        if render.showOverlay { candidates.append(render.overlayLiftMm + 0.7) }
-        candidates.append(0)
         var found: (point: SIMD2<Double>, layer: DiscLayer, instance: LayerSymmetryInstance, height: Double)?
-        for height in candidates {
-            if let p = render.discPoint(view: v, height: height, aspect: aspect),
-               let hit = DiscHitTester.hit(at: p, in: project.layers) {
-                found = (p, hit.layer, hit.instance, height)
-                break
+        // First test each visible layer at its actual 3D overlay height (including zOffsetMm)
+        // so both floating (+z) and recessed (-z) 3D models pick right where they appear on screen.
+        if render.showOverlay {
+            for layer in project.layers.reversed() where layer.isVisible {
+                let height = layer.zOffsetMm + render.overlayLiftMm + 0.7
+                if let p = render.discPoint(view: v, height: height, aspect: aspect),
+                   let inst = DiscHitTester.matchedInstance(of: layer, at: p) {
+                    found = (p, layer, inst, height)
+                    break
+                }
             }
+        }
+        // Fallback: pick directly on the etched disc surface (z = 0).
+        if found == nil,
+           let p = render.discPoint(view: v, height: 0, aspect: aspect),
+           let hit = DiscHitTester.hit(at: p, in: project.layers) {
+            found = (p, hit.layer, hit.instance, 0)
         }
         guard let found else { return false }
         let layer = found.layer
@@ -1444,10 +1482,19 @@ final class StudioModel {
         }
         let isText = project.layers[i].kind == .curvedText3D
         let rawAngle = grab.mirroredGrab ? (grab.dAngle - polar.angleDeg) : (polar.angleDeg + grab.dAngle)
+        let prevRing = activeSnap?.ring
+        let prevAxis = activeSnap?.axis
         let snapped = PolarSnap.snap(radiusMm: polar.radiusMm + grab.dRadius,
                                      angleDeg: rawAngle, enabled: snapEnabled,
                                      radiusRange: isText ? 26...56 : 20...58)
-        activeSnap = snapped
+        activeSnap = snapEnabled ? snapped : nil
+        if snapEnabled {
+            let hitNewRing = snapped.ring != nil && snapped.ring != prevRing
+            let hitNewAxis = snapped.axis != nil && snapped.axis != prevAxis
+            if hitNewRing || hitNewAxis {
+                HapticManager.shared.alignment(throttled: true)
+            }
+        }
         guard project.layers[i].radiusMm.bitPattern != snapped.radiusMm.bitPattern
                 || project.layers[i].angleDeg.bitPattern != snapped.angleDeg.bitPattern else { return }
         mutateProject(debounce: true, deferAutosave: true) {
@@ -1940,7 +1987,8 @@ final class StudioModel {
         if !showInspector {
             withAnimation(.easeInOut(duration: 0.18)) { showInspector = true }
         }
-        inspectorTab = .review
+        inspectorTab = .agent
+        showReviewCouncilPopover = true
     }
 
     @discardableResult
@@ -2121,6 +2169,131 @@ final class StudioModel {
     func selectDrive(_ drive: OpticalDrive) {
         selectedDrive = drive
         probeSelectedDrive()
+    }
+
+    // MARK: Background-Capable Burn Orchestration
+
+    func startBurn(overrideProject: DiscProject? = nil) {
+        guard !isBurnActive else { return }
+        let drive = selectedDrive
+        let speed = burnSpeed
+        let snapshot = overrideProject ?? project
+        burnProgress = nil
+        burnProgressReceivedAt = Date()
+        burnCancelling = false
+        burnPreparing = true
+        burnedDrive = drive
+        burnedViewingInstruction = snapshot.viewingInstruction
+        burnProjectTitle = snapshot.title.isEmpty ? "Untitled Disc" : snapshot.title
+        burnField = field
+        burnFieldVersion &+= 1
+        burnedMap = snapshot.radialMap(
+            activeOuterRadiusMm: overrideProject == nil && snapshot.trimUnusedOuterMargin
+                ? cachedActiveOuterRadiusMm ?? field.activeOuterRadiusMm()
+                : nil
+        )
+        isBurning = true
+        burnTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.isBurning = false
+                self.burnPreparing = false
+                self.burnTask = nil
+                self.burnCancelling = false
+            }
+            let masterField: HologramField
+            if overrideProject != nil {
+                masterField = await Task.detached(priority: .userInitiated) {
+                    AnimationComposer.compose(snapshot, options: .burnMaster)
+                }.value
+            } else {
+                masterField = await self.ensureFullResField(burnMaster: true)
+            }
+            guard !Task.isCancelled else { return }
+            self.burnField = masterField
+            self.burnFieldVersion &+= 1
+
+            let writer: HybridISOWriter
+            do {
+                writer = try HybridISOWriter(project: snapshot, field: masterField)
+            } catch {
+                self.fail(error)
+                return
+            }
+            self.burnedMap = writer.plan.radialMap
+            self.burnPreparing = false
+
+            let targetKBs = speed.resolvedKilobytesPerSecond(probe: self.driveProbe)
+            let simulated: Double? = drive.isVirtual && writer.plan.totalClusters <= 4096
+                ? Double(targetKBs) / 1000 * 4 : nil
+            let stream = await self.burner.burn(.writer(writer), drive: drive, speed: speed, simulatedMBs: simulated)
+            if Task.isCancelled { await self.burner.cancel() }
+            for await p in stream {
+                self.burnProgress = p
+                self.burnProgressReceivedAt = Date()
+            }
+            if self.burnProgress?.stage == .completed {
+                HapticManager.shared.confirmation()
+                if !drive.isVirtual {
+                    self.status = "Burn completed on \(drive.displayName)"
+                }
+            }
+            if !drive.isVirtual {
+                self.isBurning = false
+                self.probeSelectedDrive()
+            }
+        }
+    }
+
+    func cancelBurn() {
+        guard isBurnActive, !burnCancelling else { return }
+        burnCancelling = true
+        burnTask?.cancel()
+        Task { await burner.cancel() }
+    }
+
+    func clearBurnSession() {
+        guard !isBurnActive else { return }
+        burnProgress = nil
+        burnPreparing = false
+        burnCancelling = false
+        burnedDrive = nil
+        burnedMap = nil
+        burnedViewingInstruction = nil
+        burnProjectTitle = ""
+        burnField = nil
+    }
+
+    // MARK: Reference Photo Guide (non-burning visual tracing overlay)
+
+    func chooseReferenceGuidePhoto() {
+        let panel = NSOpenPanel()
+        panel.title = "Import Reference Photo Guide"
+        panel.prompt = "Use as Guide"
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.image, .png, .jpeg, .heic, .tiff, .webP, .svg]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        loadReferenceGuidePhoto(from: url)
+    }
+
+    func loadReferenceGuidePhoto(from url: URL) {
+        guard let image = NSImage(contentsOf: url) else {
+            errorMessage = "Could not open “\(url.lastPathComponent)” as a reference photo."
+            return
+        }
+        referenceGuideImage = image
+        referenceGuideName = url.lastPathComponent
+        showReferenceGuide = true
+        HapticManager.shared.detent()
+        status = "Reference guide loaded: \(url.lastPathComponent)"
+    }
+
+    func clearReferenceGuidePhoto() {
+        referenceGuideImage = nil
+        referenceGuideName = nil
+        referenceGuideRotationDeg = 0
+        HapticManager.shared.alignment()
     }
 
     func probeSelectedDrive() {

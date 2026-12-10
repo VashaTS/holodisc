@@ -3,22 +3,20 @@ import HoloDiscCore
 import Observation
 import SwiftUI
 
-/// Top-level trailing inspector panel switch (`Inspector` / `Designer` / `Review`).
+/// Top-level trailing inspector panel switch (`Inspector` / `Designer`).
 enum InspectorPanelTab: String, CaseIterable, Identifiable {
-    case inspector, agent, review
+    case inspector, agent
     var id: String { rawValue }
     var label: String {
         switch self {
         case .inspector: "Inspector"
         case .agent: "Designer"
-        case .review: "Review"
         }
     }
     var symbol: String {
         switch self {
         case .inspector: "slider.horizontal.3"
         case .agent: "sparkles"
-        case .review: "checkmark.shield"
         }
     }
 }
@@ -86,10 +84,9 @@ final class DesignAgentStudio {
 
     var prompt = ""
     var preferredBackend: DiscDesignBackend = .auto
-    /// When true and the disc has layers, renders optical multi-angle & anaglyph/depth PNGs
-    /// and passes them to the Designer agent so it sees the live hologram before editing.
-    /// Defaults to false so quick layout/text edits skip extra image-rendering & vision tool round trips.
-    var attachVisualAnalysis = false
+    /// Always renders optical multi-angle & anaglyph/depth PNGs when the disc has layers
+    /// so the Designer assistant always sees the live hologram before editing.
+    var attachVisualAnalysis = true
     private(set) var entries: [Entry] = []
     private(set) var history: [DiscDesignMessage] = []
     private(set) var busy = false
@@ -139,6 +136,20 @@ final class DesignAgentStudio {
             if account.connected { return "Codex" }
             if geminiSource != .missing { return "Gemini" }
             return "Connect AI"
+        }
+    }
+
+    func activeLogoKind(account: ChatGPTAccount, subscriptions: AgentSubscriptionsStudio? = nil) -> AIProviderLogoKind? {
+        switch preferredBackend {
+        case .antigravity: return .antigravity
+        case .codex, .chatGPT: return .codex
+        case .claude: return .claude
+        case .gemini: return .gemini
+        case .auto:
+            if let first = subscriptions?.connectedProviders.first { return AIProviderLogoKind(subscription: first) }
+            if account.connected { return .codex }
+            if geminiSource != .missing { return .gemini }
+            return nil
         }
     }
 
@@ -392,6 +403,13 @@ struct DesignAgentView: View {
     @Bindable var model: StudioModel
     @FocusState private var composerFocused: Bool
     @Environment(\.openSettings) private var openSettings
+    @State private var expandedReviewSheet: ExpandedReviewImage?
+
+    private struct ExpandedReviewImage: Identifiable {
+        let id = UUID()
+        let title: String
+        let image: NSImage
+    }
 
     var body: some View {
         let agent = model.designAgent
@@ -403,11 +421,38 @@ struct DesignAgentView: View {
             Divider()
             composerArea(agent: agent, configured: configured)
         }
+        .sheet(item: $expandedReviewSheet) { item in
+            VStack(spacing: 0) {
+                HStack {
+                    Text(item.title)
+                        .font(.system(size: 13.5, weight: .semibold))
+                    Spacer()
+                    Button("Done") { expandedReviewSheet = nil }
+                        .keyboardShortcut(.cancelAction)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                Divider()
+                Image(nsImage: item.image)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .padding(14)
+                    .background(Color.black)
+            }
+            .frame(minWidth: 720, minHeight: 520)
+        }
         .onAppear {
             agent.checkCredentials(meshy: model.meshy, subscriptions: model.subscriptions)
             model.depth.checkGatewayCredential()
-            Task { await model.account.refresh() }
+            Task {
+                await model.account.refresh()
+                model.review.syncSelectionWithAvailable(model: model)
+            }
             if model.inspectorTab == .agent { composerFocused = true }
+        }
+        .onChange(of: model.subscriptions.statuses) { _, _ in
+            model.review.syncSelectionWithAvailable(model: model)
         }
         .onChange(of: model.focusAgentInputToken) { _, _ in
             composerFocused = true
@@ -420,22 +465,37 @@ struct DesignAgentView: View {
         HStack(spacing: 6) {
             Menu {
                 ForEach(DiscDesignBackend.uiCases) { backend in
+                    let isSelected = agent.preferredBackend == backend || (backend == .codex && agent.preferredBackend == .chatGPT)
                     Button {
+                        HapticManager.shared.detent()
                         agent.preferredBackend = backend
                     } label: {
-                        if agent.preferredBackend == backend || (backend == .codex && agent.preferredBackend == .chatGPT) {
-                            Label(backend.label, systemImage: "checkmark")
-                        } else {
-                            Text(backend.label)
+                        HStack {
+                            if let logo = AIProviderLogoKind(backend: backend) {
+                                Image(nsImage: logo.menuTemplateImage(pointSize: 13))
+                            }
+                            Text(isSelected ? "\(backend.label) ✓" : backend.label)
                         }
                     }
                 }
             } label: {
-                StatusPill(
-                    text: agent.activeBackendLabel(account: model.account, subscriptions: model.subscriptions),
-                    symbol: configured ? "sparkles" : "key",
-                    tone: configured ? .accent : .warn
-                )
+                let toneColor = configured ? Theme.accent : Theme.warn
+                HStack(spacing: 5) {
+                    if configured, let logo = agent.activeLogoKind(account: model.account, subscriptions: model.subscriptions) {
+                        AIProviderLogoView(kind: logo, size: 12)
+                    } else {
+                        Image(systemName: configured ? "sparkles" : "key")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    Text(agent.activeBackendLabel(account: model.account, subscriptions: model.subscriptions))
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(toneColor)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(toneColor.opacity(0.14), in: Capsule())
+                .overlay(Capsule().strokeBorder(toneColor.opacity(0.32), lineWidth: 0.75))
             }
             .menuStyle(.button)
             .buttonStyle(.plain)
@@ -445,27 +505,7 @@ struct DesignAgentView: View {
 
             Spacer()
 
-            Button {
-                agent.attachVisualAnalysis.toggle()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: agent.attachVisualAnalysis ? "eye.fill" : "eye.slash")
-                        .font(.system(size: 10.5, weight: .semibold))
-                    Text("Vision")
-                        .font(.system(size: 10.5, weight: .medium))
-                }
-                .foregroundStyle(agent.attachVisualAnalysis ? Theme.accent : .secondary)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3.5)
-                .background(
-                    agent.attachVisualAnalysis ? Theme.accent.opacity(0.16) : Theme.surfaceSubtle,
-                    in: Capsule()
-                )
-            }
-            .buttonStyle(.plain)
-            .help(agent.attachVisualAnalysis
-                  ? "Visual Analysis On · Sends live optical & depth sheets to the Designer"
-                  : "Visual Analysis Off · Sends JSON layer state only")
+            reviewCouncilButton
 
             Button { openSettings() } label: {
                 Image(systemName: "gearshape")
@@ -480,29 +520,84 @@ struct DesignAgentView: View {
 
             Button {
                 agent.clearConversation()
+                model.review.clearResults()
             } label: {
                 Image(systemName: "trash")
                     .font(.system(size: 12))
                     .frame(width: 24, height: 24)
-                    .foregroundStyle(agent.entries.isEmpty ? Theme.textFaint : .secondary)
+                    .foregroundStyle(agent.entries.isEmpty && model.review.agentStates.isEmpty ? Theme.textFaint : .secondary)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(agent.entries.isEmpty && !agent.busy)
-            .help("Clear conversation")
-            .accessibilityLabel("Clear conversation")
+            .disabled(agent.entries.isEmpty && !agent.busy && model.review.agentStates.isEmpty && !model.review.isRunning)
+            .help("Clear conversation and review")
+            .accessibilityLabel("Clear conversation and review")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
     }
 
+    private var reviewCouncilButton: some View {
+        let review = model.review
+        let verdictTone: Color = switch review.consensus?.decision {
+        case .go: Theme.ok
+        case .conditional: Theme.warn
+        case .noGo: Theme.danger
+        case nil: .secondary
+        }
+        return Button {
+            model.review.syncSelectionWithAvailable(model: model)
+            model.showReviewCouncilPopover.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                if review.isRunning {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Image(systemName: "checklist")
+                        .font(.system(size: 10.5, weight: .semibold))
+                }
+                if let consensus = review.consensus, !review.isRunning {
+                    Text(String(format: "%.1f", consensus.averageScore))
+                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                } else {
+                    Text("Review")
+                        .font(.system(size: 10.5, weight: .medium))
+                }
+            }
+            .foregroundStyle(review.consensus != nil && !review.isRunning ? verdictTone : (review.isRunning ? Theme.accent : .secondary))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3.5)
+            .background(
+                review.isRunning
+                    ? Theme.accent.opacity(0.16)
+                    : (review.consensus != nil ? verdictTone.opacity(0.14) : Theme.surfaceSubtle),
+                in: Capsule()
+            )
+        }
+        .buttonStyle(.plain)
+        .help("Pre-Burn Review & Council settings (⇧⌘R)")
+        .popover(isPresented: $model.showReviewCouncilPopover, arrowEdge: .bottom) {
+            ReviewCouncilPopover(model: model) {
+                model.showReviewCouncilPopover = false
+            }
+        }
+    }
+
     // MARK: Transcript & Empty State
 
     private func transcriptArea(agent: DesignAgentStudio, configured: Bool) -> some View {
-        ScrollViewReader { proxy in
+        let review = model.review
+        let hasReviewContent = review.isRunning || review.consensus != nil || !review.agentStates.isEmpty || review.error != nil
+        return ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if agent.entries.isEmpty {
+                    if hasReviewContent {
+                        inlineReviewCard(review: review)
+                            .id("inline-review")
+                    }
+
+                    if agent.entries.isEmpty && !hasReviewContent {
                         emptyState(agent: agent, configured: configured)
                     } else {
                         let latestMutatingID = agent.entries.last(where: { $0.role == .assistant && $0.didChange })?.id
@@ -530,6 +625,182 @@ struct DesignAgentView: View {
                 }
             }
         }
+    }
+
+    private func inlineReviewCard(review: MultiAgentReviewStudio) -> some View {
+        let toneColor: Color = switch review.consensus?.decision {
+        case .go: Theme.ok
+        case .conditional: Theme.warn
+        case .noGo: Theme.danger
+        case nil: Theme.accent
+        }
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                if review.isRunning {
+                    ProgressView().controlSize(.mini)
+                    Text(review.isRenderingPack ? "Rendering optical sheets…" : "Council reviewing…")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                } else if let consensus = review.consensus {
+                    Text(consensus.decision.label)
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(Color.black.opacity(0.9))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(toneColor, in: Capsule())
+                    Text(String(format: "%.1f / 10", consensus.averageScore))
+                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.primary)
+                    Text("· \(consensus.agreementText)")
+                        .font(Theme.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else {
+                    Image(systemName: "checklist")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                    Text("Pre-Burn Review")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                }
+                Spacer(minLength: 4)
+                if review.isRunning {
+                    Button("Stop") { review.cancel() }
+                        .controlSize(.mini)
+                } else {
+                    Button {
+                        review.clearResults()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 18, height: 18)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Dismiss review report")
+                }
+            }
+
+            if let error = review.error {
+                Text(error)
+                    .font(Theme.caption)
+                    .foregroundStyle(Theme.warn)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let consensus = review.consensus {
+                if !consensus.mergedBlockers.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(Array(consensus.mergedBlockers.prefix(4).enumerated()), id: \.offset) { _, blocker in
+                            Text("• \(blocker)")
+                                .font(Theme.caption)
+                                .foregroundStyle(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                if consensus.suggestedFixPrompt != nil {
+                    Button {
+                        review.applyFixesInDesigner(model: model)
+                    } label: {
+                        Label("Apply Fixes in Designer", systemImage: "wand.and.stars")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                    .tint(Theme.accent)
+                }
+            }
+
+            if !review.agentStates.isEmpty {
+                QuietDisclosure("Council Verdicts (\(review.agentStates.count))") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(ReviewAgentKind.uiOrdered.filter { review.agentStates[$0] != nil }) { kind in
+                            if let state = review.agentStates[kind] {
+                                inlineVerdictRow(kind: kind, state: state)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if review.opticalPreviewImage != nil || review.anaglyphPreviewImage != nil {
+                QuietDisclosure("Optical Sheets") {
+                    HStack(spacing: 8) {
+                        if let img = review.opticalPreviewImage {
+                            Button {
+                                expandedReviewSheet = ExpandedReviewImage(title: "Multi-Angle Optical Sheet", image: img)
+                            } label: {
+                                Image(nsImage: img)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fit)
+                                    .frame(maxWidth: .infinity, maxHeight: 72)
+                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .help("Inspect Multi-Angle Optical Sheet")
+                        }
+                        if let img = review.anaglyphPreviewImage {
+                            Button {
+                                expandedReviewSheet = ExpandedReviewImage(title: "Stereo Anaglyph & Z-Depth", image: img)
+                            } label: {
+                                Image(nsImage: img)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fit)
+                                    .frame(maxWidth: .infinity, maxHeight: 72)
+                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .help("Inspect Stereo Anaglyph & Z-Depth")
+                        }
+                    }
+                }
+            }
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(toneColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(toneColor.opacity(0.32), lineWidth: 0.75)
+        )
+    }
+
+    private func inlineVerdictRow(kind: ReviewAgentKind, state: MultiAgentReviewStudio.AgentRunState) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(kind.displayName)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Spacer()
+                switch state {
+                case .idle:
+                    Text("Queued").font(Theme.caption).foregroundStyle(.secondary)
+                case .running:
+                    ProgressView().controlSize(.mini)
+                case .completed(let v):
+                    Text("\(v.decision.label) · \(String(format: "%.1f", v.score))")
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(v.decision == .go ? Theme.ok : (v.decision == .conditional ? Theme.warn : Theme.danger))
+                case .failed:
+                    Text("Failed").font(Theme.caption).foregroundStyle(Theme.warn)
+                }
+            }
+            if case .completed(let v) = state, !v.summary.isEmpty {
+                Text(v.summary)
+                    .font(Theme.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if case .failed(let msg) = state {
+                Text(msg)
+                    .font(Theme.caption)
+                    .foregroundStyle(Theme.warn)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 
     private func emptyState(agent: DesignAgentStudio, configured: Bool) -> some View {
@@ -613,7 +884,7 @@ struct DesignAgentView: View {
                         Button {
                             model.openReviewPanel()
                         } label: {
-                            Label("Review", systemImage: "checkmark.shield")
+                            Label("Review", systemImage: "checklist")
                                 .font(.system(size: 11, weight: .medium))
                         }
                         .buttonStyle(.plain)
@@ -897,5 +1168,116 @@ private struct QuickActionTile: View {
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .help(action.prompt)
+    }
+}
+
+/// Snug popover inside Designer for configuring the Pre-Burn Review Council (Antigravity / Codex / Claude)
+/// and running a parallel multi-agent review without leaving the Designer tab.
+private struct ReviewCouncilPopover: View {
+    @Bindable var model: StudioModel
+    let dismiss: () -> Void
+
+    var body: some View {
+        let review = model.review
+        let subs = model.subscriptions
+        let count = review.selectedReviewers.count
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
+                Text("Review Council")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 4)
+                Button {
+                    subs.refreshAll()
+                    Task {
+                        await model.account.refresh()
+                        review.syncSelectionWithAvailable(model: model)
+                    }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20)
+                }
+                .buttonStyle(.plain)
+                .disabled(subs.refreshing)
+                .help("Refresh agent status")
+            }
+
+            FlowLayout(spacing: 6, lineSpacing: 6) {
+                ForEach(ReviewAgentKind.uiOrdered) { kind in
+                    let ready = review.isAvailable(kind, model: model)
+                    let selected = review.selectedReviewers.contains(kind)
+                    Button {
+                        if ready {
+                            HapticManager.shared.detent()
+                            review.toggleReviewer(kind, model: model)
+                        } else {
+                            dismiss()
+                            model.showOnboardingSheet = true
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(ready ? (selected ? Theme.ok : Theme.accent.opacity(0.65)) : Theme.textFaint)
+                                .frame(width: 6, height: 6)
+                            Text(kind.displayName)
+                                .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
+                        }
+                        .foregroundStyle(ready ? (selected ? .primary : .secondary) : Theme.textFaint)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(
+                            selected ? Theme.accent.opacity(0.20) : Theme.surfaceSubtle,
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule().strokeBorder(
+                                selected ? Theme.accent.opacity(0.65) : Theme.hairlineSubtle,
+                                lineWidth: 0.75
+                            )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            TextField("Optional focus (e.g. check hub gap & contrast)", text: Bindable(review).focusNote)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 11.5))
+                .disabled(review.isRunning)
+
+            HStack(spacing: 8) {
+                if review.isRunning {
+                    Button("Stop Review") {
+                        review.cancel()
+                        dismiss()
+                    }
+                    .controlSize(.large)
+                    .frame(maxWidth: .infinity)
+                } else {
+                    Button {
+                        HapticManager.shared.detent()
+                        review.runReview(model: model)
+                        dismiss()
+                    } label: {
+                        Label(
+                            count > 1 ? "Run \(count)-Agent Review" : "Run Review",
+                            systemImage: "checklist"
+                        )
+                        .font(.system(size: 13, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 32)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Theme.accent)
+                    .controlSize(.large)
+                    .disabled(count == 0 || model.project.layers.isEmpty)
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 286)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

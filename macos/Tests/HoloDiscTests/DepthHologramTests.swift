@@ -2199,26 +2199,31 @@ struct DepthPro2EngineTests {
 
     @Test func variantsDescribeThePublishedPackages() throws {
         #expect(DepthPro2Variant.allCases == [.small, .base, .large])
-        #expect(DepthPro2Variant.allCases.map(\.id) == ["depthpro2-s_w4", "depthpro2-b_w4", "depthpro2-l_w4"])
-        #expect(DepthPro2Variant.allCases.map(\.packageName)
-            == ["depthpro2-s_w4.mlpackage", "depthpro2-b_w4.mlpackage", "depthpro2-l_w4.mlpackage"])
-        #expect(DepthPro2Variant.allCases.map(\.shortLabel) == ["S", "B", "L"])
-        #expect(DepthPro2Variant.allCases.map(\.label) == ["Small", "Base", "Large"])
-        #expect(DepthPro2Variant.allCases.map(\.approximateDownloadMB) == [51, 188, 891])
-        #expect(DepthPro2Variant.allCases.map(\.sizeLabel) == ["S · 51 MB", "B · 188 MB", "L · 891 MB"])
+        #expect(DepthPro2Variant.allCases.map(\.id) == [
+            "DepthAnythingV2SmallF16P6", "DepthAnythingV2SmallF16", "DepthAnythingV2SmallF32",
+        ])
+        #expect(DepthPro2Variant.allCases.map(\.packageName) == [
+            "DepthAnythingV2SmallF16P6.mlpackage",
+            "DepthAnythingV2SmallF16.mlpackage",
+            "DepthAnythingV2SmallF32.mlpackage",
+        ])
+        #expect(DepthPro2Variant.allCases.map(\.shortLabel) == ["P6", "FP16", "FP32"])
+        #expect(DepthPro2Variant.allCases.map(\.label) == ["Compact (6-bit)", "Balanced (FP16)", "Full (FP32)"])
+        #expect(DepthPro2Variant.allCases.map(\.approximateDownloadMB) == [19, 50, 99])
+        #expect(DepthPro2Variant.allCases.map(\.sizeLabel) == ["P6 · 19 MB", "FP16 · 50 MB", "FP32 · 99 MB"])
         // Manifest.json + model.mlmodel + weight.bin, as measured on Hugging Face.
-        #expect(DepthPro2Variant.small.expectedBytes == 617 + 1_515_717 + 51_437_056)
-        #expect(DepthPro2Variant.base.expectedBytes == 617 + 1_516_748 + 195_845_120)
-        #expect(DepthPro2Variant.large.expectedBytes == 617 + 2_660_607 + 929_862_208)
-        #expect(DepthPro2Variant.large.expectedBytes == 932_523_432)
+        #expect(DepthPro2Variant.small.expectedBytes == 617 + 416_488 + 18_621_888)
+        #expect(DepthPro2Variant.base.expectedBytes == 617 + 399_433 + 49_419_072)
+        #expect(DepthPro2Variant.large.expectedBytes == 617 + 366_829 + 98_821_504)
+        #expect(DepthPro2Variant.large.expectedBytes == 99_188_950)
 
         #expect(DepthPro2Variant.base.remoteFiles.map(\.path)
             == ["Manifest.json", "Data/com.apple.CoreML/model.mlmodel", "Data/com.apple.CoreML/weights/weight.bin"])
-        let root = "https://huggingface.co/apple/DepthPro2-coreml/resolve/main"
+        let root = "https://huggingface.co/apple/coreml-depth-anything-v2-small/resolve/main"
         #expect(DepthPro2Variant.base.remoteFiles.map(\.url.absoluteString) == [
-            "\(root)/depthpro2-b_w4.mlpackage/Manifest.json",
-            "\(root)/depthpro2-b_w4.mlpackage/Data/com.apple.CoreML/model.mlmodel",
-            "\(root)/depthpro2-b_w4.mlpackage/Data/com.apple.CoreML/weights/weight.bin",
+            "\(root)/DepthAnythingV2SmallF16.mlpackage/Manifest.json",
+            "\(root)/DepthAnythingV2SmallF16.mlpackage/Data/com.apple.CoreML/model.mlmodel",
+            "\(root)/DepthAnythingV2SmallF16.mlpackage/Data/com.apple.CoreML/weights/weight.bin",
         ])
         for variant in DepthPro2Variant.allCases {
             #expect(variant.remoteFiles.count == 3)
@@ -2226,30 +2231,33 @@ struct DepthPro2EngineTests {
             #expect(variant.remoteFiles.allSatisfy { $0.url.absoluteString.hasPrefix(folder) })
             #expect(variant.fileBytes.count == 3 && variant.fileBytes.reduce(0, +) == variant.expectedBytes)
         }
-        // The raw value is what a saved project stores.
-        #expect(try JSONEncoder().encode([DepthPro2Variant.large]) == Data(#"["depthpro2-l_w4"]"#.utf8))
-        #expect(try JSONDecoder().decode([DepthPro2Variant].self, from: Data(#"["depthpro2-s_w4"]"#.utf8)) == [.small])
+        // The raw value is what a saved project stores; legacy IDs still resolve cleanly.
+        #expect(try JSONEncoder().encode([DepthPro2Variant.large]) == Data(#"["DepthAnythingV2SmallF32"]"#.utf8))
+        #expect(try JSONDecoder().decode([DepthPro2Variant].self, from: Data(#"["DepthAnythingV2SmallF16P6"]"#.utf8)) == [.small])
+        #expect(DepthPro2Variant.resolve("depthpro2-s_w4") == .small)
+        #expect(DepthPro2Variant.resolve("depthpro2-b_w4") == .base)
+        #expect(DepthPro2Variant.resolve("depthpro2-l_w4") == .large)
     }
 
     @Test func modelsAreStoredByVariantName() {
         let directory = Self.scratchDirectory("paths")
         let engine = DepthPro2Engine(modelsDirectory: directory, session: .shared)
         #expect(engine.modelsDirectory == directory)
-        #expect(engine.packageURL(for: .base).path == directory.appending(path: "depthpro2-b_w4.mlpackage").path)
-        #expect(engine.compiledModelURL(for: .base).path == directory.appending(path: "depthpro2-b_w4.mlmodelc").path)
+        #expect(engine.packageURL(for: .base).path == directory.appending(path: "DepthAnythingV2SmallF16.mlpackage").path)
+        #expect(engine.compiledModelURL(for: .base).path == directory.appending(path: "DepthAnythingV2SmallF16.mlmodelc").path)
         #expect(Set(DepthPro2Variant.allCases.map { engine.compiledModelURL(for: $0).lastPathComponent })
-            == ["depthpro2-s_w4.mlmodelc", "depthpro2-b_w4.mlmodelc", "depthpro2-l_w4.mlmodelc"])
+            == ["DepthAnythingV2SmallF16P6.mlmodelc", "DepthAnythingV2SmallF16.mlmodelc", "DepthAnythingV2SmallF32.mlmodelc"])
         let frame = "\(DepthPro2Engine.inputWidth)x\(DepthPro2Engine.inputHeight)"
         #expect(frame == "896x512" && DepthPro2Engine.preferredFunctionName == "res_\(frame)")
     }
 
     @Test func errorsNameWhatWentWrong() {
         #expect(DepthPro2Error.http(404, "weight.bin").errorDescription
-            == "Could not download Depth Pro 2. Hugging Face returned 404 for weight.bin.")
+            == "Could not download Depth Anything V2. Hugging Face returned 404 for weight.bin.")
         #expect(DepthPro2Error.download("The network connection was lost.").errorDescription
-            == "Could not download Depth Pro 2. The network connection was lost.")
+            == "Could not download Depth Anything V2. The network connection was lost.")
         let notReady = DepthPro2Error.modelNotReady(.base).errorDescription
-        #expect(notReady?.contains("Depth Pro 2 B is not downloaded yet") == true)
+        #expect(notReady?.contains("Depth Anything V2 FP16 is not downloaded yet") == true)
         #expect(DepthPro2Error.unsupportedOS.errorDescription?.contains("macOS 15") == true)
         for (error, detail) in [(DepthPro2Error.compile("spec unreadable"), "spec unreadable"),
                                 (.badModel("inputs: image"), "inputs: image"),
@@ -2265,18 +2273,18 @@ struct DepthPro2EngineTests {
 
     @Test func downloadProgressIsCumulativeAcrossTheThreeFiles() {
         var tally = DepthPro2Engine.DownloadTally(listedSizes: DepthPro2Variant.small.fileBytes)
-        let total = 52_953_390.0
+        let total = Double(617 + 416_488 + 18_621_888)
         #expect(tally.fraction == 0)
         #expect(tally.fraction(index: 0, received: 300, expected: 617) == 300 / total)
         tally.complete(0, bytes: 617)
         #expect(tally.fraction == 617 / total)
         #expect(tally.fraction(index: 1, received: 0, expected: 0) == 617 / total)
-        #expect(tally.fraction(index: 1, received: 757_858, expected: 1_515_717) == (617 + 757_858) / total)
-        tally.complete(1, bytes: 1_515_717)
+        #expect(tally.fraction(index: 1, received: 208_244, expected: 416_488) == (617 + 208_244) / total)
+        tally.complete(1, bytes: 416_488)
         // No size from the server: the listed one stands in.
-        #expect(tally.fraction(index: 2, received: 25_718_528, expected: -1) == (617 + 1_515_717 + 25_718_528) / total)
-        #expect(tally.fraction(index: 2, received: 51_437_056, expected: 51_437_056) == 1)
-        tally.complete(2, bytes: 51_437_056)
+        #expect(tally.fraction(index: 2, received: 9_310_944, expected: -1) == (617 + 416_488 + 9_310_944) / total)
+        #expect(tally.fraction(index: 2, received: 18_621_888, expected: 18_621_888) == 1)
+        tally.complete(2, bytes: 18_621_888)
         #expect(tally.fraction == 1)
     }
 
@@ -2312,24 +2320,24 @@ struct DepthPro2EngineTests {
         #expect(early.withLock { $0 } == [0, 0.25, 0.5])
         // A caller that joins late starts with the latest value.
         progress.add(second) { fraction, status in late.withLock { $0.append("\(fraction) \(status)") } }
-        #expect(late.withLock { $0 } == ["0.5 Downloading Depth Pro 2 B · 94 / 188 MB"])
+        #expect(late.withLock { $0 } == ["0.5 Downloading Depth Anything V2 FP16 · 25 / 50 MB"])
         // One that left hears nothing more, and nobody is told more than "all of it".
         progress.remove(first)
         for fraction: Double in [0.75, 7, 1, -.infinity] { progress.report(fraction) }
         #expect(early.withLock { $0 } == [0, 0.25, 0.5])
-        #expect(late.withLock { $0 } == ["0.5 Downloading Depth Pro 2 B · 94 / 188 MB",
-                                        "0.75 Downloading Depth Pro 2 B · 141 / 188 MB",
-                                        "1.0 Downloading Depth Pro 2 B · 188 / 188 MB"])
+        #expect(late.withLock { $0 } == ["0.5 Downloading Depth Anything V2 FP16 · 25 / 50 MB",
+                                        "0.75 Downloading Depth Anything V2 FP16 · 38 / 50 MB",
+                                        "1.0 Downloading Depth Anything V2 FP16 · 50 / 50 MB"])
     }
 
     @Test func downloadStatusCountsMegabytesOfTheListedSize() {
-        #expect(DepthPro2Engine.downloadStatus(.small, fraction: 0.45) == "Downloading Depth Pro 2 S · 23 / 51 MB")
-        #expect(DepthPro2Engine.downloadStatus(.small, fraction: 0) == "Downloading Depth Pro 2 S · 0 / 51 MB")
-        #expect(DepthPro2Engine.downloadStatus(.base, fraction: 0.5) == "Downloading Depth Pro 2 B · 94 / 188 MB")
-        #expect(DepthPro2Engine.downloadStatus(.large, fraction: 1) == "Downloading Depth Pro 2 L · 891 / 891 MB")
-        #expect(DepthPro2Engine.downloadStatus(.large, fraction: 7) == "Downloading Depth Pro 2 L · 891 / 891 MB")
-        #expect(DepthPro2Engine.downloadStatus(.small, fraction: -1) == "Downloading Depth Pro 2 S · 0 / 51 MB")
-        #expect(DepthPro2Engine.downloadStatus(.small, fraction: .nan) == "Downloading Depth Pro 2 S · 0 / 51 MB")
+        #expect(DepthPro2Engine.downloadStatus(.small, fraction: 0.45) == "Downloading Depth Anything V2 P6 · 9 / 19 MB")
+        #expect(DepthPro2Engine.downloadStatus(.small, fraction: 0) == "Downloading Depth Anything V2 P6 · 0 / 19 MB")
+        #expect(DepthPro2Engine.downloadStatus(.base, fraction: 0.5) == "Downloading Depth Anything V2 FP16 · 25 / 50 MB")
+        #expect(DepthPro2Engine.downloadStatus(.large, fraction: 1) == "Downloading Depth Anything V2 FP32 · 99 / 99 MB")
+        #expect(DepthPro2Engine.downloadStatus(.large, fraction: 7) == "Downloading Depth Anything V2 FP32 · 99 / 99 MB")
+        #expect(DepthPro2Engine.downloadStatus(.small, fraction: -1) == "Downloading Depth Anything V2 P6 · 0 / 19 MB")
+        #expect(DepthPro2Engine.downloadStatus(.small, fraction: .nan) == "Downloading Depth Anything V2 P6 · 0 / 19 MB")
     }
 
     // MARK: Download
@@ -2358,7 +2366,7 @@ struct DepthPro2EngineTests {
         #expect(try Data(contentsOf: data.appending(path: "weights/weight.bin")) == package.weights)
         #expect(!engine.isReady(.small))
 
-        let root = "https://huggingface.co/apple/DepthPro2-coreml/resolve/main/depthpro2-s_w4.mlpackage"
+        let root = "https://huggingface.co/apple/coreml-depth-anything-v2-small/resolve/main/DepthAnythingV2SmallF16P6.mlpackage"
         #expect(MockURLProtocol.requests(id).map { $0.url?.absoluteString } == [
             "\(root)/Manifest.json", "\(root)/Data/com.apple.CoreML/model.mlmodel",
             "\(root)/Data/com.apple.CoreML/weights/weight.bin",
@@ -2370,10 +2378,10 @@ struct DepthPro2EngineTests {
         let manifest = Double(package.manifest.count), model = Double(package.model.count)
         #expect(fractions.first == 0 && fractions.last == 1)
         #expect(zip(fractions, fractions.dropFirst()).allSatisfy { $0 < $1 }, "\(fractions)")
-        #expect(fractions.contains(manifest / (manifest + 1_515_717 + 51_437_056)))
-        #expect(fractions.contains((manifest + model) / (manifest + model + 51_437_056)))
-        #expect(reports.withLock { $0.first?.status } == "Downloading Depth Pro 2 S · 0 / 51 MB")
-        #expect(reports.withLock { $0.last?.status } == "Downloading Depth Pro 2 S · 51 / 51 MB")
+        #expect(fractions.contains(manifest / (manifest + 416_488 + 18_621_888)))
+        #expect(fractions.contains((manifest + model) / (manifest + model + 18_621_888)))
+        #expect(reports.withLock { $0.first?.status } == "Downloading Depth Anything V2 P6 · 0 / 19 MB")
+        #expect(reports.withLock { $0.last?.status } == "Downloading Depth Anything V2 P6 · 19 / 19 MB")
     }
 
     @Test func aMissingFileFailsWithItsStatusAndLeavesNothingBehind() async throws {
@@ -2395,7 +2403,7 @@ struct DepthPro2EngineTests {
         try FileManager.default.createDirectory(at: kept.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("{}".utf8).write(to: kept)
         await #expect(throws: DepthPro2Error.http(404, "model.mlmodel")) { try await engine.download(.small) }
-        #expect(Self.contents(of: directory) == ["depthpro2-s_w4.mlpackage", "depthpro2-s_w4.mlpackage/Manifest.json"])
+        #expect(Self.contents(of: directory) == ["DepthAnythingV2SmallF16P6.mlpackage", "DepthAnythingV2SmallF16P6.mlpackage/Manifest.json"])
         #expect(try Data(contentsOf: kept) == Data("{}".utf8))
     }
 
@@ -2514,7 +2522,7 @@ struct DepthPro2EngineTests {
         }
         try await Self.wait { seen.withLock { !$0.isEmpty } }
         let manifest = Double(package.manifest.count)
-        #expect(seen.withLock { $0 } == [manifest / (manifest + 1_515_717 + 51_437_056)])
+        #expect(seen.withLock { $0 } == [manifest / (manifest + 416_488 + 18_621_888)])
 
         impatient.cancel()
         await #expect(throws: CancellationError.self) { try await impatient.value }
@@ -2590,11 +2598,11 @@ struct DepthPro2EngineTests {
         #expect(engine.isReady(.small) && engine.isReady(.base) && !engine.isReady(.large))
         try await engine.remove(.small)
         #expect(!engine.isReady(.small) && engine.isReady(.base))
-        #expect(Self.contents(of: directory) == ["depthpro2-b_w4.mlmodelc", "depthpro2-b_w4.mlmodelc/weights",
-                                                "depthpro2-b_w4.mlmodelc/weights/weight.bin"])
+        #expect(Self.contents(of: directory) == ["DepthAnythingV2SmallF16.mlmodelc", "DepthAnythingV2SmallF16.mlmodelc/weights",
+                                                "DepthAnythingV2SmallF16.mlmodelc/weights/weight.bin"])
         try await engine.remove(.small)
         // A plain file with the model's name is not a compiled model.
-        try Data("x".utf8).write(to: directory.appending(path: "depthpro2-l_w4.mlmodelc"))
+        try Data("x".utf8).write(to: directory.appending(path: "DepthAnythingV2SmallF32.mlmodelc"))
         #expect(!engine.isReady(.large))
     }
 
@@ -2687,11 +2695,11 @@ struct DepthPro2EngineTests {
         #expect(compiled == engine.compiledModelURL(for: .small) && engine.isReady(.small))
         // The package is gone once it is compiled, and so is every staging folder.
         let files = Self.contents(of: directory)
-        #expect(files.first == "depthpro2-s_w4.mlmodelc")
-        #expect(files.allSatisfy { $0.hasPrefix("depthpro2-s_w4.mlmodelc") })
+        #expect(files.first == "DepthAnythingV2SmallF16P6.mlmodelc")
+        #expect(files.allSatisfy { $0.hasPrefix("DepthAnythingV2SmallF16P6.mlmodelc") })
         #expect(reports.withLock { $0.map(\.fraction) }.last == 1)
-        #expect(reports.withLock { $0.last?.status } == "Preparing Depth Pro 2 S for this Mac…")
-        #expect(reports.withLock { $0.dropLast().last?.status } == "Downloading Depth Pro 2 S · 51 / 51 MB")
+        #expect(reports.withLock { $0.last?.status } == "Preparing Depth Anything V2 P6 for this Mac…")
+        #expect(reports.withLock { $0.dropLast().last?.status } == "Downloading Depth Anything V2 P6 · 19 / 19 MB")
         // Ready means ready: no second download, no progress.
         let quiet = Counter()
         try await engine.prepare(.small) { _, _ in _ = quiet.increment() }
@@ -2836,7 +2844,7 @@ struct DepthPro2EngineTests {
         #expect(urls == [engine.compiledModelURL(for: .small), engine.compiledModelURL(for: .small)])
         #expect(MockURLProtocol.requests(id).count == 3)
         #expect(engine.isReady(.small))
-        #expect(Self.contents(of: directory).allSatisfy { $0.hasPrefix("depthpro2-s_w4.mlmodelc") })
+        #expect(Self.contents(of: directory).allSatisfy { $0.hasPrefix("DepthAnythingV2SmallF16P6.mlmodelc") })
     }
 
     @Test(.enabled(if: DepthPro2Engine.isSupported))
@@ -2853,8 +2861,8 @@ struct DepthPro2EngineTests {
         }
         #expect(compiled == engine.compiledModelURL(for: .base) && engine.isReady(.base))
         #expect(MockURLProtocol.requests(id).count == 3)
-        #expect(reports.withLock { $0 } == ["1.0 Preparing Depth Pro 2 B for this Mac…"])
-        #expect(Self.contents(of: directory).allSatisfy { $0.hasPrefix("depthpro2-b_w4.mlmodelc") })
+        #expect(reports.withLock { $0 } == ["1.0 Preparing Depth Anything V2 FP16 for this Mac…"])
+        #expect(Self.contents(of: directory).allSatisfy { $0.hasPrefix("DepthAnythingV2SmallF16.mlmodelc") })
     }
 
     @Test(.enabled(if: DepthPro2Engine.isSupported))
@@ -2956,7 +2964,7 @@ struct DepthPro2EngineTests {
         #expect(second.width == 32 && second.height == 16 && second.isValid)
         let report = try #require(await engine.lastInference)
         #expect(report.inputWidth == 32 && report.inputHeight == 16 && report.modelLoadSeconds > 0)
-        #expect(Self.contents(of: directory).allSatisfy { $0.hasPrefix("depthpro2-s_w4.mlmodelc") })
+        #expect(Self.contents(of: directory).allSatisfy { $0.hasPrefix("DepthAnythingV2SmallF16P6.mlmodelc") })
     }
 
     #if arch(arm64)
@@ -3043,7 +3051,7 @@ struct DepthPro2EngineTests {
         #expect(reported.first == 0 && reported.last == 1)
         #expect(reported.count >= 4 + Int(downloadSeconds), "\(reported.count) reports in \(downloadSeconds) s")
         #expect(zip(reported, reported.dropFirst()).allSatisfy { $0 < $1 })
-        #expect(reports.withLock { $0.last?.status } == "Downloading Depth Pro 2 S · 51 / 51 MB")
+        #expect(reports.withLock { $0.last?.status } == "Downloading Depth Anything V2 P6 · 19 / 19 MB")
 
         started = .now
         let compiled = try await engine.compile(.small)
@@ -3171,15 +3179,15 @@ struct DepthPro2EngineTests {
         }
         """
 
-    /// What a downloaded S package looks like on disk.
+    /// What a downloaded P6 package looks like on disk.
     static let packageLayout = [
-        "depthpro2-s_w4.mlpackage",
-        "depthpro2-s_w4.mlpackage/Data",
-        "depthpro2-s_w4.mlpackage/Data/com.apple.CoreML",
-        "depthpro2-s_w4.mlpackage/Data/com.apple.CoreML/model.mlmodel",
-        "depthpro2-s_w4.mlpackage/Data/com.apple.CoreML/weights",
-        "depthpro2-s_w4.mlpackage/Data/com.apple.CoreML/weights/weight.bin",
-        "depthpro2-s_w4.mlpackage/Manifest.json",
+        "DepthAnythingV2SmallF16P6.mlpackage",
+        "DepthAnythingV2SmallF16P6.mlpackage/Data",
+        "DepthAnythingV2SmallF16P6.mlpackage/Data/com.apple.CoreML",
+        "DepthAnythingV2SmallF16P6.mlpackage/Data/com.apple.CoreML/model.mlmodel",
+        "DepthAnythingV2SmallF16P6.mlpackage/Data/com.apple.CoreML/weights",
+        "DepthAnythingV2SmallF16P6.mlpackage/Data/com.apple.CoreML/weights/weight.bin",
+        "DepthAnythingV2SmallF16P6.mlpackage/Manifest.json",
     ]
 
     // `ArrayFeatureType.ArrayDataType` values of the Core ML model format.

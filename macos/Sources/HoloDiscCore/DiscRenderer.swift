@@ -171,6 +171,7 @@ public final class DiscRenderer {
     public let library: MTLLibrary
     let discPipeline: MTLRenderPipelineState
     let meshPipeline: MTLRenderPipelineState
+    let discDepthState: MTLDepthStencilState
     let depthState: MTLDepthStencilState
     let sampler: MTLSamplerState
     private struct GPUMeshSlot {
@@ -241,6 +242,13 @@ public final class DiscRenderer {
         } catch {
             throw DiscRendererError.pipeline("\(error)")
         }
+        let discDepth = MTLDepthStencilDescriptor()
+        discDepth.depthCompareFunction = .always
+        discDepth.isDepthWriteEnabled = false
+        guard let discDepthState = device.makeDepthStencilState(descriptor: discDepth) else {
+            throw DiscRendererError.pipeline("disc depth state")
+        }
+        self.discDepthState = discDepthState
         let depth = MTLDepthStencilDescriptor()
         depth.depthCompareFunction = .less
         depth.isDepthWriteEnabled = true
@@ -433,7 +441,7 @@ public final class DiscRenderer {
     /// Encode the disc + overlay into an existing render pass.
     public func encode(_ encoder: MTLRenderCommandEncoder, aspect: Float) {
         var u = uniforms(aspect: aspect)
-        encoder.setDepthStencilState(depthState)
+        encoder.setDepthStencilState(discDepthState)
         encoder.setRenderPipelineState(discPipeline)
         encoder.setVertexBytes(&u, length: MemoryLayout<DiscUniforms>.stride, index: 1)
         encoder.setFragmentBytes(&u, length: MemoryLayout<DiscUniforms>.stride, index: 1)
@@ -441,6 +449,7 @@ public final class DiscRenderer {
         encoder.setFragmentSamplerState(sampler, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
         if settings.showOverlay, !activeMeshSlots.isEmpty {
+            encoder.setDepthStencilState(depthState)
             encoder.setRenderPipelineState(meshPipeline)
             encoder.setVertexBytes(&u, length: MemoryLayout<DiscUniforms>.stride, index: 1)
             encoder.setFragmentBytes(&u, length: MemoryLayout<DiscUniforms>.stride, index: 1)

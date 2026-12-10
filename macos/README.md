@@ -26,7 +26,7 @@
 - **Real-time Metal optical stage** — physically modeled BD-R diffraction grating shader with interactive camera orbit, camera axis locking (`Free`, `Horizontal Spin`, `Vertical Tilt`, `Locked`), studio lamp positioning (`Option`-drag), and polar ring/clock guides.
 - **True 3D stereo parallax & tilt flipbooks** — multi-viewpoint 1-7PP channel encoding (`3D Stereo`, `Sculpted Relief`, `Crisp 2D`, and multi-frame tilt animations) with per-layer depth staging, symmetry arrays, and shimmer tints.
 - **3D meshes, Gaussian splats, photos & curved text** — drag and drop `.usdz`, `.obj`, `.stl`, `.ply`, `.splat`, `.png`, `.svg`, or `.gif` files directly onto the stage; sculpt curved 3D rim lettering; or convert any photo/prompt into 3D relief.
-- **Hybrid playable data discs (Mixtape mode)** — drop music, video, photos, or extras anywhere on the canvas for automatic crate sorting (`/Audio/`, `/Video/`, `/Images/`, `/3D/`, `/Extras/`) into a real ISO-9660 + Joliet filesystem while filling the optical band with the hologram.
+- **Hybrid playable data discs (Files mode)** — drop music, video, photos, or extras anywhere on the canvas for automatic folder sorting (`/Audio/`, `/Video/`, `/Images/`, `/3D/`, `/Extras/`) into a real ISO-9660 + Joliet filesystem while filling the optical band with the hologram.
 - **Direct USB BD-R authoring** — native IOKit `SCSITask` MMC-5 streaming writer with live Media ID probing, per-spindle spiral straightness calibration, and a built-in Virtual Dry-Run drive for hardware-free testing.
 - **Zoetrope top-label studio** — 600 DPI PNG and 1:1 vector PDF decal export synchronized to turntable RPM and camera shutter speed.
 - **Optional BYOK AI Designer & Multi-Agent Review** — connect Antigravity, Codex/ChatGPT, Claude, Gemini, or Meshy during onboarding or in **Settings (`⌘,`)** for prompt-to-3D relief, generative layouts, and automated optical/stereo burn critiques.
@@ -35,7 +35,7 @@
 
 ## Quick Start
 
-Requirements: **macOS 14.0+** (Apple silicon recommended; macOS 15+ for on-device Depth Pro 2 Core ML) and **Xcode / Swift 6**.
+Requirements: **macOS 14.0+** (Apple silicon recommended; macOS 15+ for on-device Depth Anything V2 Core ML) and **Xcode / Swift 6**.
 
 ```bash
 # 1. Build, ad-hoc sign, and launch HoloDisc.app

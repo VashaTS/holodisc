@@ -26,8 +26,6 @@ struct InspectorView: View {
                 .scrollIndicators(.automatic)
             case .agent:
                 DesignAgentView(model: model)
-            case .review:
-                MultiAgentReviewView(model: model)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -854,6 +852,86 @@ struct DesignInspector: View {
 
             Divider()
 
+            InspectorSection("Reference Photo", help: "Overlays a translucent tracing guide on the disc. Never burned onto the hologram.") {
+                if let guideImage = model.referenceGuideImage {
+                    HStack(spacing: 8) {
+                        Image(nsImage: guideImage)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 30, height: 30)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(Theme.lineStrong, lineWidth: 0.75)
+                            )
+
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(model.referenceGuideName ?? "Reference Photo")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Text("Guide only · not burned")
+                                .font(Theme.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        InspectorIconButton(
+                            symbol: model.showReferenceGuide ? "eye" : "eye.slash",
+                            help: model.showReferenceGuide ? "Hide Reference Photo" : "Show Reference Photo"
+                        ) {
+                            HapticManager.shared.detent()
+                            model.showReferenceGuide.toggle()
+                        }
+
+                        InspectorIconButton(symbol: "xmark", help: "Remove Reference Photo") {
+                            model.clearReferenceGuidePhoto()
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .studioGroupSurface(cornerRadius: 8)
+
+                    InstrumentSlider(
+                        label: "Opacity",
+                        value: $model.referenceGuideOpacity,
+                        range: 0.05...1.0,
+                        defaultValue: 0.42,
+                        format: { "\(Int(($0 * 100).rounded()))%" }
+                    )
+
+                    InstrumentSlider(
+                        label: "Rotation",
+                        value: $model.referenceGuideRotationDeg,
+                        range: -180...180,
+                        defaultValue: 0,
+                        format: { String(format: "%.0f°", $0) }
+                    )
+
+                    Button {
+                        model.chooseReferenceGuidePhoto()
+                    } label: {
+                        Label("Replace Photo…", systemImage: "photo")
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 28)
+                    }
+                    .controlSize(.large)
+                } else {
+                    Button {
+                        model.chooseReferenceGuidePhoto()
+                    } label: {
+                        Label("Import Reference Photo…", systemImage: "photo.badge.plus")
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 28)
+                    }
+                    .controlSize(.large)
+                }
+            }
+
+            Divider()
+
             opticalPhysicsDisclosure
         }
     }
@@ -1259,30 +1337,13 @@ struct AnimateInspector: View {
 struct MixtapeInspector: View {
     @Bindable var model: StudioModel
     @Environment(\.openSettings) private var openSettings
+    @State private var showPresetsPopover = false
 
     var body: some View {
         let account = model.account
         let studio = model.mixtape
-        InspectorSection(
-            "Band Position",
-            help: "Places playable data files on the inner or outer ring, leaving the rest for holograms.",
-            isModified: model.project.mediaPosition != .inner,
-            resetHelp: "Reset Band Position to Default",
-            onReset: { model.setMediaPosition(.inner) }
-        ) {
-            SegmentedRow(
-                title: "Band Position",
-                selection: Binding(
-                    get: { model.project.mediaPosition },
-                    set: { model.setMediaPosition($0) }
-                ),
-                options: MediaPosition.allCases.map { ($0, $0.label) }
-            )
-        }
 
-        Divider()
-
-        InspectorSection("Disc Media") {
+        InspectorSection("Disc Files") {
             HStack {
                 Label(
                     "\(model.project.mediaFiles.count) file\(model.project.mediaFiles.count == 1 ? "" : "s") · \(formatBytes(model.project.mediaBytes))",
@@ -1332,7 +1393,28 @@ struct MixtapeInspector: View {
 
         Divider()
 
-        InspectorSection("Mixtape Curator") {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Text("Mixtape Curator")
+                    .font(Theme.sectionHeader)
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 4)
+                Button {
+                    showPresetsPopover.toggle()
+                } label: {
+                    Label("Presets", systemImage: "sparkles")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .controlSize(.small)
+                .popover(isPresented: $showPresetsPopover, arrowEdge: .leading) {
+                    MixtapePresetsPopover(currentPrompt: studio.prompt) { selected in
+                        studio.prompt = selected
+                        HapticManager.shared.detent()
+                        showPresetsPopover = false
+                    }
+                }
+            }
+
             let canCurate = account.connected || !model.subscriptions.connectedProviders.isEmpty
             if !canCurate {
                 Text("Connect an agent to generate a themed disc — title, rim text, liner notes, and crate ideas.")
@@ -1364,31 +1446,17 @@ struct MixtapeInspector: View {
                 .studioGroupSurface(cornerRadius: 8)
                 .accessibilityLabel("Mixtape prompt")
 
-            ScrollView(.horizontal) {
-                HStack(spacing: 6) {
-                    ForEach(MixtapeCurator.starterThemes, id: \.self) { theme in
-                        ChipButton(
-                            title: String(theme.split(separator: "—").first ?? Substring(theme))
-                                .trimmingCharacters(in: .whitespaces)
-                        ) {
-                            studio.prompt = theme
-                        }
-                    }
-                }
-                .padding(.horizontal, 1)
-                .padding(.vertical, 1)
-            }
-            .scrollIndicators(.never)
-
             Button { studio.curate(account: account, subscriptions: model.subscriptions) } label: {
                 HStack(spacing: 6) {
                     if studio.busy { ProgressView().controlSize(.small) }
                     Text(studio.busy ? "Curating… \(studio.streamedCharacters) chars" : "Curate Mixtape")
                 }
                 .frame(maxWidth: .infinity)
+                .frame(height: 28)
             }
             .buttonStyle(.borderedProminent)
             .tint(Theme.accent)
+            .controlSize(.large)
             .disabled(!canCurate || studio.busy || studio.prompt.trimmingCharacters(in: .whitespaces).isEmpty)
 
             if let error = studio.error {
@@ -1399,6 +1467,93 @@ struct MixtapeInspector: View {
         if let bp = studio.blueprint {
             BlueprintCards(model: model, blueprint: bp)
         }
+
+        Divider()
+
+        InspectorSection(
+            "Band Position",
+            help: "Places playable data files on the inner or outer ring, leaving the rest for holograms.",
+            isModified: model.project.mediaPosition != .inner,
+            resetHelp: "Reset Band Position to Default",
+            onReset: { model.setMediaPosition(.inner) }
+        ) {
+            SegmentedRow(
+                title: "Band Position",
+                selection: Binding(
+                    get: { model.project.mediaPosition },
+                    set: { model.setMediaPosition($0) }
+                ),
+                options: MediaPosition.allCases.map { ($0, $0.label) }
+            )
+        }
+    }
+}
+
+private struct MixtapePresetsPopover: View {
+    let currentPrompt: String
+    let onSelect: (String) -> Void
+    @State private var hoveredTheme: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Mixtape Presets")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 6)
+                .padding(.top, 2)
+
+            VStack(spacing: 3) {
+                ForEach(MixtapeCurator.starterThemes, id: \.self) { theme in
+                    let parts = theme.split(separator: "—", maxSplits: 1).map {
+                        $0.trimmingCharacters(in: .whitespaces)
+                    }
+                    let title = parts.first ?? theme
+                    let detail = parts.count > 1 ? parts[1] : ""
+                    let isSelected = currentPrompt.trimmingCharacters(in: .whitespacesAndNewlines) == theme
+                    let isHovered = hoveredTheme == theme
+
+                    Button {
+                        onSelect(theme)
+                    } label: {
+                        HStack(alignment: .top, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(title)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(.primary)
+                                if !detail.isEmpty {
+                                    Text(detail)
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            Spacer(minLength: 4)
+                            if isSelected {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(Theme.accent)
+                                    .padding(.top, 2)
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 7)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            isSelected
+                                ? Theme.accent.opacity(0.14)
+                                : (isHovered ? Theme.surfaceSubtle : Color.clear),
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { hoveredTheme = $0 ? theme : (hoveredTheme == theme ? nil : hoveredTheme) }
+                }
+            }
+        }
+        .padding(10)
+        .frame(width: 286)
     }
 }
 

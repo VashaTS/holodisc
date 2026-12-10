@@ -297,7 +297,7 @@ struct DepthHologramSheet: View {
                     Text("Depth Engine")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.secondary)
-                    HelpInfoIcon("Chooses whether 3D depth is estimated via cloud AI or locally on-device with Apple Depth Pro 2.")
+                    HelpInfoIcon("Chooses whether 3D depth is estimated via cloud AI or locally on-device with Apache-2.0 Depth Anything V2.")
                 }
                 Spacer(minLength: 8)
                 Picker("Depth Engine", selection: bindable.depthBackend) {
@@ -326,7 +326,7 @@ struct DepthHologramSheet: View {
                     .frame(width: 210)
                 }
                 if !DepthPro2Engine.isSupported {
-                    Text("Depth Pro 2 requires Apple silicon and macOS 15 or later.")
+                    Text("On-device Depth Anything V2 requires Apple silicon and macOS 15 or later.")
                         .font(Theme.caption)
                         .foregroundStyle(Theme.warn)
                 }

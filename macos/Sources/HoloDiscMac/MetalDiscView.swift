@@ -299,6 +299,8 @@ struct DiscCanvas: View {
                 GeometryReader { geo in
                     ZStack {
                         MetalDiscView(model: model, dropState: dropState)
+                        ReferenceGuideOverlay(model: model, size: geo.size)
+                            .allowsHitTesting(false)
                         GuidesOverlay(model: model, size: geo.size)
                             .allowsHitTesting(false)
                     }
@@ -428,6 +430,7 @@ struct DesignStageBar: View {
                 help: snapHelp
             ) {
                 model.snapEnabled.toggle()
+                if !model.snapEnabled { model.activeSnap = nil }
             }
 
             StageIconButton(
@@ -887,6 +890,71 @@ struct CanvasDropOverlay: View {
     }
 }
 
+// MARK: - Reference Photo Guide Overlay
+
+/// Non-burning translucent reference photo projected to match the 120 mm disc's live zoom,
+/// center, and tilt so designers can trace artwork directly onto the hologram disc.
+private struct ReferenceGuideOverlay: View {
+    @Bindable var model: StudioModel
+    let size: CGSize
+
+    var body: some View {
+        if model.showReferenceGuide,
+           let image = model.referenceGuideImage,
+           model.referenceGuideOpacity > 0.005,
+           size.width > 10, size.height > 10 {
+            let aspect = Float(max(size.width, 1) / max(size.height, 1))
+            let render = model.render
+            if let centerNorm = render.viewPoint(disc: .zero, height: 0.1, aspect: aspect),
+               let rightNorm = render.viewPoint(disc: SIMD2(BD.outerRadiusMm, 0), height: 0.1, aspect: aspect),
+               let leftNorm = render.viewPoint(disc: SIMD2(-BD.outerRadiusMm, 0), height: 0.1, aspect: aspect),
+               let topNorm = render.viewPoint(disc: SIMD2(0, BD.outerRadiusMm), height: 0.1, aspect: aspect),
+               let botNorm = render.viewPoint(disc: SIMD2(0, -BD.outerRadiusMm), height: 0.1, aspect: aspect) {
+                let cx = centerNorm.x * size.width
+                let cy = centerNorm.y * size.height
+                let wPt = hypot((rightNorm.x - leftNorm.x) * size.width, (rightNorm.y - leftNorm.y) * size.height)
+                let hPt = hypot((topNorm.x - botNorm.x) * size.width, (topNorm.y - botNorm.y) * size.height)
+                let diameter = max(wPt, hPt)
+                let yScale = diameter > 1 ? max(0.08, min(1.0, min(wPt, hPt) / diameter)) : 1.0
+                let axisAngle = atan2((rightNorm.y - leftNorm.y) * size.height, (rightNorm.x - leftNorm.x) * size.width)
+
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: diameter, height: diameter)
+                    .rotationEffect(.degrees(model.referenceGuideRotationDeg))
+                    .clipShape(
+                        DiscAnnulusMaskShape(innerRatio: CGFloat(7.5 / BD.outerRadiusMm)),
+                        style: FillStyle(eoFill: true)
+                    )
+                    .rotationEffect(.radians(axisAngle))
+                    .scaleEffect(x: 1.0, y: yScale)
+                    .opacity(model.referenceGuideOpacity)
+                    .position(x: cx, y: cy)
+            }
+        }
+    }
+}
+
+private struct DiscAnnulusMaskShape: Shape {
+    let innerRatio: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.addEllipse(in: rect)
+        let holeW = rect.width * innerRatio
+        let holeH = rect.height * innerRatio
+        let holeRect = CGRect(
+            x: rect.midX - holeW / 2,
+            y: rect.midY - holeH / 2,
+            width: holeW,
+            height: holeH
+        )
+        path.addEllipse(in: holeRect)
+        return path
+    }
+}
+
 // MARK: - Guides Overlay
 
 /// Snap rings, clock axes and the selected layer outline projected onto the disc.
@@ -921,7 +989,7 @@ struct GuidesOverlay: View {
                     return center + SIMD2(cos(a), sin(a)) * radius
                 }, closed: true, height: height)
             }
-            let snap = model.activeSnap
+            let snap = model.snapEnabled ? model.activeSnap : nil
             if model.showBowtieGuide && model.mode == .design {
                 let halfWedge = max(20.0, model.viewingPreset.darkWedgeHalfAngleDeg > 0 ? model.viewingPreset.darkWedgeHalfAngleDeg : 30.0)
                 // Dark optical dead-zone wedges at 3:00 (0°) and 9:00 (180°) under right-side lamp illumination.
@@ -980,8 +1048,8 @@ struct GuidesOverlay: View {
                     }
                 }
             }
-            let lift = render.showOverlay ? render.overlayLiftMm + 0.7 : 0
             for layer in selected {
+                let lift = render.showOverlay ? layer.zOffsetMm + render.overlayLiftMm + 0.7 : 0
                 let isPrimary = layer.id == model.selection
                 let highlight = Theme.accent.opacity(isPrimary || selected.count == 1 ? 0.88 : 0.72)
                 let isCover = layer.fillMode == .cover && layer.kind != .curvedText3D

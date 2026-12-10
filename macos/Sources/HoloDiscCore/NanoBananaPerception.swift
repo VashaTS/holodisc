@@ -233,7 +233,7 @@ public enum DepthEstimationBackend: String, Sendable, Hashable, Codable, CaseIte
     /// Cloud frontier multimodal depth + 3D surface normal maps via `gemini-nano-banana-3`
     /// (best for stylized, visionary, crystalline, mandala & multi-layer holograms; zero 1.5 GB model download).
     case nanoBanana3
-    /// Private on-device Apple Depth Pro 2 Core ML model (best for real photographs & offline work).
+    /// Private on-device Apache-2.0 Depth Anything V2 Core ML model (best for real photographs & offline work).
     case depthPro2
 
     public var id: String { rawValue }
@@ -241,14 +241,14 @@ public enum DepthEstimationBackend: String, Sendable, Hashable, Codable, CaseIte
     public var label: String {
         switch self {
         case .nanoBanana3: "Nano Banana 3 · Depth + Normals"
-        case .depthPro2: "Depth Pro 2 · On-Device"
+        case .depthPro2: "Depth Anything V2 · On-Device"
         }
     }
 
     public var shortLabel: String {
         switch self {
         case .nanoBanana3: "Nano Banana 3"
-        case .depthPro2: "Depth Pro 2"
+        case .depthPro2: "Depth Anything V2"
         }
     }
 

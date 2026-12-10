@@ -107,8 +107,8 @@ struct DesignToolsTests {
         #expect(snapped.angleDeg == 90 && snapped.axis == 90)
         let free = PolarSnap.snap(radiusMm: 35, angleDeg: 97, enabled: false)
         #expect(free.radiusMm == 35 && free.angleDeg == 97 && free.ring == nil && free.axis == nil)
-        let magnet = PolarSnap.snap(radiusMm: 35, angleDeg: 271.5, enabled: false)
-        #expect(magnet.angleDeg == 270 && magnet.axis == 270)
+        let freeNearGuide = PolarSnap.snap(radiusMm: 41.5, angleDeg: 271.5, enabled: false)
+        #expect(freeNearGuide.radiusMm == 41.5 && freeNearGuide.angleDeg == 271.5 && freeNearGuide.ring == nil && freeNearGuide.axis == nil)
         #expect(PolarSnap.snap(radiusMm: 33, angleDeg: 52, enabled: true).angleDeg == 45)
         #expect(PolarSnap.nearestRing(55) == 58)
     }

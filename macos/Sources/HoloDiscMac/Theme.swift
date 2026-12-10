@@ -262,9 +262,8 @@ struct StudioGlassSurface: ViewModifier {
         let isLight = colorScheme == .light
         let solidFill = isLight ? Color(hex: 0xF7F8FB) : Color(hex: 0x1A1E28)
         let solidStroke = isLight ? Color.black.opacity(0.14) : Color.white.opacity(0.18)
-        let glassBacking = isLight ? Color.white.opacity(0.72) : Color(hex: 0x161B24).opacity(0.78)
-        let glassTint = isLight ? Color.white.opacity(0.45) : Color(hex: 0x1A202C).opacity(0.55)
-        let glassStroke = isLight ? Color.black.opacity(0.10) : Color.white.opacity(0.15)
+        let fallbackBacking = isLight ? Color.white.opacity(0.52) : Color(hex: 0x161B24).opacity(0.55)
+        let glassStroke = isLight ? Color.black.opacity(0.10) : Color.white.opacity(0.14)
         if reduceTransparency {
             if capsule {
                 content
@@ -278,27 +277,26 @@ struct StudioGlassSurface: ViewModifier {
             }
         } else if #available(macOS 26.0, *) {
             if capsule {
-                content
-                    .background(glassBacking, in: Capsule())
-                    .glassEffect(.regular.tint(glassTint), in: .capsule)
-                    .overlay(Capsule().strokeBorder(glassStroke, lineWidth: 0.75))
+                GlassEffectContainer {
+                    content
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                }
             } else {
-                content
-                    .background(glassBacking, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-                    .glassEffect(.regular.tint(glassTint), in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .strokeBorder(glassStroke, lineWidth: 0.75))
+                GlassEffectContainer {
+                    content
+                        .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+                }
             }
         } else {
             if capsule {
                 content
                     .background(.ultraThinMaterial, in: Capsule())
-                    .background(glassBacking.opacity(0.7), in: Capsule())
+                    .background(fallbackBacking, in: Capsule())
                     .overlay(Capsule().strokeBorder(glassStroke, lineWidth: 0.75))
             } else {
                 content
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-                    .background(glassBacking.opacity(0.7), in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+                    .background(fallbackBacking, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
                         .strokeBorder(glassStroke, lineWidth: 0.75))
             }
@@ -869,6 +867,7 @@ struct SegmentedRow<Value: Hashable>: NSViewRepresentable {
     @Binding var selection: Value
     let options: [(value: Value, label: String)]
     var tooltips: [String?] = []
+    var equalWidth: Bool = false
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -879,7 +878,7 @@ struct SegmentedRow<Value: Hashable>: NSViewRepresentable {
             target: context.coordinator,
             action: #selector(Coordinator.changed(_:))
         )
-        control.segmentDistribution = options.count > 2 ? .fillProportionally : .fillEqually
+        control.segmentDistribution = (equalWidth || options.count <= 2) ? .fillEqually : .fillProportionally
         control.setContentHuggingPriority(.defaultLow, for: .horizontal)
         control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         control.setAccessibilityLabel(title)
@@ -890,7 +889,8 @@ struct SegmentedRow<Value: Hashable>: NSViewRepresentable {
     func updateNSView(_ control: NSSegmentedControl, context: Context) {
         context.coordinator.parent = self
         if control.segmentCount != options.count { control.segmentCount = options.count }
-        control.segmentDistribution = options.count > 2 ? .fillProportionally : .fillEqually
+        control.segmentDistribution = (equalWidth || options.count <= 2) ? .fillEqually : .fillProportionally
+        control.segmentDistribution = (equalWidth || options.count <= 2) ? .fillEqually : .fillProportionally
         for (index, option) in options.enumerated() where control.label(forSegment: index) != option.label {
             control.setLabel(option.label, forSegment: index)
         }

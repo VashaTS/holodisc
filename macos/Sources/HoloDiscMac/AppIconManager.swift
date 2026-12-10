@@ -14,10 +14,10 @@ enum HoloDiscAppIcon: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var label: String {
         switch self {
-        case .catScan: "Cat Scan"
-        case .sculptedCharms: "Sculpted Charms"
-        case .cosmicSaturn: "Cosmic Saturn"
-        case .luminousSparkles: "Luminous Sparkles"
+        case .catScan: "Obsidian Cat"
+        case .sculptedCharms: "Rose Charms"
+        case .cosmicSaturn: "Cobalt Saturn"
+        case .luminousSparkles: "Silver Sparkles"
         }
     }
 
@@ -53,6 +53,7 @@ final class AppIconManager {
 
     private(set) var selected: HoloDiscAppIcon
     private var thumbnailCache: [HoloDiscAppIcon: NSImage] = [:]
+    private var dockIconCache: [HoloDiscAppIcon: NSImage] = [:]
 
     private init() {
         if let raw = UserDefaults.standard.string(forKey: Self.defaultsKey),
@@ -66,19 +67,81 @@ final class AppIconManager {
     func select(_ icon: HoloDiscAppIcon) {
         selected = icon
         UserDefaults.standard.set(icon.rawValue, forKey: Self.defaultsKey)
+        HapticManager.shared.detent()
         applyCurrentIcon()
     }
 
     func applyCurrentIcon() {
-        guard let image = image(for: selected) else { return }
+        // When the default Icon Composer icon is active and bundled in a real .app with Assets.car,
+        // nil lets macOS render the native Liquid Glass Icon Composer asset at exact system scale.
+        if selected == .catScan,
+           Bundle.main.bundleURL.pathExtension == "app",
+           let res = Bundle.main.resourceURL,
+           FileManager.default.fileExists(atPath: res.appending(path: "Assets.car").path) {
+            NSApp.applicationIconImage = nil
+            return
+        }
+        guard let image = dockIconImage(for: selected) else { return }
         NSApp.applicationIconImage = image
     }
 
+    /// Full-bleed square artwork for crisp in-app previews (Settings, About, Onboarding).
     func image(for icon: HoloDiscAppIcon) -> NSImage? {
         if let cached = thumbnailCache[icon] { return cached }
         guard let loaded = icon.nsImage() else { return nil }
         thumbnailCache[icon] = loaded
         return loaded
+    }
+
+    /// Apple macOS HIG-compliant Dock icon: 824×824 continuous squircle centered with 100 px
+    /// padding on a 1024×1024 transparent canvas and subtle system drop shadow, matching
+    /// Icon Composer / Safari / Finder scale and corner curvature pixel-for-pixel.
+    func dockIconImage(for icon: HoloDiscAppIcon) -> NSImage? {
+        if let cached = dockIconCache[icon] { return cached }
+        guard let source = image(for: icon) else { return nil }
+
+        let canvasSize = NSSize(width: 1024, height: 1024)
+        let squircleRect = CGRect(x: 100, y: 100, width: 824, height: 824)
+        let continuousSquircle = RoundedRectangle(cornerRadius: 185.4, style: .continuous)
+            .path(in: squircleRect)
+            .cgPath
+
+        let rendered = NSImage(size: canvasSize, flipped: false) { _ in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+
+            // Cast drop shadow directly from the clipped full-bleed squircle via a transparency
+            // layer so no opaque backing shape can ever peek out at the corners.
+            ctx.saveGState()
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: -14),
+                blur: 24,
+                color: NSColor.black.withAlphaComponent(0.28).cgColor
+            )
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+
+            ctx.saveGState()
+            ctx.addPath(continuousSquircle)
+            ctx.clip()
+            source.draw(
+                in: squircleRect,
+                from: NSRect(origin: .zero, size: source.size),
+                operation: .sourceOver,
+                fraction: 1.0
+            )
+            // Subtle inner glass rim specular matching macOS Tahoe app icons
+            ctx.addPath(continuousSquircle)
+            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.18).cgColor)
+            ctx.setLineWidth(3.0)
+            ctx.strokePath()
+            ctx.restoreGState()
+
+            ctx.endTransparencyLayer()
+            ctx.restoreGState()
+            return true
+        }
+        rendered.size = NSSize(width: 512, height: 512)
+        dockIconCache[icon] = rendered
+        return rendered
     }
 }
 
@@ -160,6 +223,7 @@ final class AppearanceManager {
 struct AppIconPickerSection: View {
     @Bindable var manager: AppIconManager = .shared
     @Bindable var appearance: AppearanceManager = .shared
+    @Bindable var haptics: HapticManager = .shared
 
     var body: some View {
         Section("Theme") {
@@ -191,6 +255,19 @@ struct AppIconPickerSection: View {
                 }
             }
             .padding(.vertical, 4)
+        }
+
+        Section {
+            Toggle("Trackpad Haptic Feedback", isOn: $haptics.isEnabled)
+                .onChange(of: haptics.isEnabled) { _, enabled in
+                    if enabled { haptics.detent() }
+                }
+        } header: {
+            Text("Interaction")
+        } footer: {
+            Text("Subtle Force Touch feedback when snapping to guides, switching modes, or completing a burn.")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .multilineTextAlignment(.leading)
         }
     }
 }

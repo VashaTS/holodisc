@@ -111,9 +111,9 @@ struct OpticalBurnerTests {
 
     @Test func cancellationStopsCleanly() async throws {
         let burner = OpticalBurner()
-        // 1024 clusters at 2 MB/s would take ~33 s, so the cancel always
-        // lands mid-burn however late this consumer gets scheduled.
-        let stream = await burner.burn(.writer(try writer(span: .band)), drive: .virtualDryRun, simulatedMBs: 2)
+        // 1024 clusters at 0.5 MB/s would take ~134 s, so the cancel always
+        // lands mid-burn even under full-suite parallel CPU saturation.
+        let stream = await burner.burn(.writer(try writer(span: .band)), drive: .virtualDryRun, simulatedMBs: 0.5)
         var sawWriting = false
         var final: BurnProgress?
         for await p in stream {

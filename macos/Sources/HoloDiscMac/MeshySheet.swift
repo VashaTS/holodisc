@@ -506,9 +506,9 @@ struct ConnectionsSettingsView: View {
                 Text(error).font(Theme.caption).foregroundStyle(Theme.warn)
             }
         } header: {
-            Text("On-Device Depth Pro 2")
+            Text("On-Device Depth Anything V2")
         } footer: {
-            Text("Apple Depth Pro 2 estimates 3D depth locally via Core ML. Nothing is uploaded. Weights are subject to the Apple ML Research Model license.")
+            Text("Depth Anything V2 (Apache 2.0) estimates 3D depth locally via Core ML. Nothing is uploaded. Weights download on demand from Hugging Face.")
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .multilineTextAlignment(.leading)
         }
@@ -537,6 +537,9 @@ struct ConnectionsSettingsView: View {
                 get: { model.project.trimUnusedOuterMargin },
                 set: { model.setTrimUnusedOuterMargin($0) }
             ))
+            LabeledContent("Recommended Hardware") {
+                Link("holodisc.app/#hardware", destination: URL(string: "https://www.holodisc.app/#hardware")!)
+            }
         } header: {
             Text("Optical Drive")
         }
@@ -544,7 +547,7 @@ struct ConnectionsSettingsView: View {
 
     @ViewBuilder
     private var aboutSection: some View {
-        let shortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.0"
+        let shortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
         let buildNumber = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
         Section {
             HStack(alignment: .center, spacing: 14) {
@@ -586,10 +589,13 @@ struct ConnectionsSettingsView: View {
                     }
                 } label: {
                     Label("Buy Me a Coffee", systemImage: "cup.and.saucer.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .padding(.horizontal, 14)
+                        .frame(height: 36)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Theme.accent)
-                .controlSize(.regular)
+                .controlSize(.large)
 
                 Button {
                     if let url = URL(string: "https://cosmoscharf.com") {
@@ -597,23 +603,23 @@ struct ConnectionsSettingsView: View {
                     }
                 } label: {
                     Label("Portfolio", systemImage: "safari")
+                        .font(.system(size: 13, weight: .medium))
+                        .padding(.horizontal, 14)
+                        .frame(height: 36)
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.regular)
+                .controlSize(.large)
 
                 Spacer(minLength: 0)
             }
-            .padding(.vertical, 2)
+            .padding(.vertical, 4)
         } header: {
             Text("About HoloDisc")
         }
 
         Section {
-            LabeledContent("Portfolio") {
-                Link("cosmoscharf.com", destination: URL(string: "https://cosmoscharf.com")!)
-            }
-            LabeledContent("More Apps") {
-                Link("cosmoscharf.com/plus", destination: URL(string: "https://cosmoscharf.com/plus")!)
+            LabeledContent("Hardware Guide") {
+                Link("holodisc.app/#hardware", destination: URL(string: "https://www.holodisc.app/#hardware")!)
             }
             LabeledContent("Source Code") {
                 Link("github.com/blosmo/holodisc", destination: URL(string: "https://github.com/blosmo/holodisc")!)

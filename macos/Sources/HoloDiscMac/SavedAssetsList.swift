@@ -94,8 +94,10 @@ struct SavedAssetsList: View {
     // MARK: Rows
 
     private func depthRow(_ asset: SavedDepthAsset) -> some View {
-        let variant = asset.depthModel.flatMap(DepthPro2Variant.init(rawValue:))
-        let detail = ["Depth Pro 2" + (variant.map { " \($0.shortLabel)" } ?? ""), Self.date(asset.createdAt)]
+        let isNB3 = asset.depthModel == DepthEstimationBackend.nanoBanana3DepthModelID
+        let variant = asset.depthModel.flatMap(DepthPro2Variant.resolve)
+        let modelLabel = isNB3 ? "Nano Banana 3" : ("Depth Anything V2" + (variant.map { " \($0.shortLabel)" } ?? ""))
+        let detail = [modelLabel, Self.date(asset.createdAt)]
         return row(
             id: asset.id,
             title: asset.displayName,

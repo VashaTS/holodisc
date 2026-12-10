@@ -2,7 +2,7 @@
 
 All notable changes to HoloDisc are documented in this file. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [2.0.0] - 2026-12-10
+## [1.0.0] - 2026-12-10
 
 ### Added
 - Native SwiftUI + MetalKit macOS studio (`Design`, `Animate`, `Mixtape`) with real-time BD-R diffraction preview and camera axis locking.

@@ -578,7 +578,7 @@ struct BurnerOwnershipTests {
 
     @Test func ejectWaitsForTheRunningBurn() async throws {
         let burner = OpticalBurner()
-        let stream = await burner.burn(.writer(try labWriter(span: .band)), drive: .virtualDryRun, simulatedMBs: 2)
+        let stream = await burner.burn(.writer(try labWriter(span: .band)), drive: .virtualDryRun, simulatedMBs: 0.5)
         async let ejected: Void = burner.eject(.virtualDryRun)
         var cancelSent = false
         var final: BurnProgress?
@@ -613,7 +613,7 @@ struct BurnerOwnershipTests {
 
     @Test func burnCancelsAQueuedProbeAndStillTakesItsTurn() async throws {
         let burner = OpticalBurner()
-        let first = await burner.burn(.writer(try labWriter(span: .band)), drive: .virtualDryRun, simulatedMBs: 2)
+        let first = await burner.burn(.writer(try labWriter(span: .band)), drive: .virtualDryRun, simulatedMBs: 0.5)
         // The probe queues behind the burn that holds the drive.
         let probe = Task { try await burner.probe(.virtualDryRun) }
         try #require(try await probeQueued(on: burner), "the probe waits behind the burn")
@@ -634,7 +634,7 @@ struct BurnerOwnershipTests {
 
     @Test func callerCancellationStopsAProbe() async throws {
         let burner = OpticalBurner()
-        let stream = await burner.burn(.writer(try labWriter(span: .band)), drive: .virtualDryRun, simulatedMBs: 2)
+        let stream = await burner.burn(.writer(try labWriter(span: .band)), drive: .virtualDryRun, simulatedMBs: 0.5)
         let probe = Task { try await burner.probe(.virtualDryRun) }
         try #require(try await probeQueued(on: burner), "the probe waits behind the burn")
         probe.cancel()

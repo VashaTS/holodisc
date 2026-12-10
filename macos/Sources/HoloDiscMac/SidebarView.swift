@@ -104,7 +104,7 @@ struct SidebarView: View {
 
     private var pinnedQuickAddBar: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text("Quick Add")
+            Text("Add")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)
 
@@ -163,7 +163,7 @@ struct SidebarView: View {
                     title: "Photo",
                     symbol: "wand.and.stars",
                     disabled: model.meshy.isWorking,
-                    help: "Turn a prompt or photo into a 3D hologram with Depth Pro 2 (⇧⌘D)"
+                    help: "Turn a prompt or photo into a 3D hologram with Depth Anything V2 (⇧⌘D)"
                 ) {
                     model.openDepthStudio()
                 }
@@ -211,27 +211,53 @@ struct SidebarView: View {
 
             ScrollView {
                 if displayLayers.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("No layers yet")
-                            .font(Theme.labelMedium)
-                            .foregroundStyle(.secondary)
-                        Text("Use Quick Add above or pick a Starter Look below.")
-                            .font(Theme.caption)
-                            .foregroundStyle(Theme.textFaint)
-                            .fixedSize(horizontal: false, vertical: true)
+                    VStack(spacing: 10) {
+                        ZStack {
+                            Circle()
+                                .fill(Theme.surfaceElevated)
+                                .frame(width: 34, height: 34)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(Theme.line, lineWidth: 0.75)
+                                )
+                            Image(systemName: "square.3.layers.3d")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+
+                        VStack(spacing: 3) {
+                            Text("No layers yet")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.primary)
+                            Text("Add an element above or start from a template.")
+                                .font(Theme.caption)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
                         Button {
                             showStarterLooks = true
                         } label: {
-                            Label("Browse Starter Looks…", systemImage: "sparkles")
+                            Label("Browse Templates", systemImage: "sparkles")
                                 .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(Theme.accent)
+                                .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                         .padding(.top, 2)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 18)
+                    .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Theme.line, lineWidth: 0.75)
+                    )
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
+                    .padding(.top, 6)
+                    .padding(.bottom, 10)
                 } else {
                     let layers = displayLayers
                     let selected = model.selectedLayers
@@ -360,9 +386,8 @@ struct SidebarView: View {
             Divider()
             VStack(spacing: 4) {
                 SidebarFooterButton(
-                    title: "Starter Looks",
+                    title: "Templates",
                     symbol: "sparkles",
-                    accentIcon: true,
                     showsChevron: true,
                     help: "Load a ready-to-customize holographic disc template"
                 ) {
@@ -382,6 +407,17 @@ struct SidebarView: View {
                     help: "Browse previously generated depth holograms and 3D models"
                 ) {
                     model.openSavedAssets()
+                }
+
+                SidebarFooterButton(
+                    title: "Hardware Guide",
+                    symbol: "opticaldisc",
+                    trailingSymbol: "arrow.up.right",
+                    help: "Recommended USB BD-R burners, blank discs & viewing lights (holodisc.app/#hardware)"
+                ) {
+                    if let url = URL(string: "https://www.holodisc.app/#hardware") {
+                        NSWorkspace.shared.open(url)
+                    }
                 }
 
                 SidebarFooterButton(
@@ -714,6 +750,7 @@ private struct SidebarFooterButton: View {
     let symbol: String
     var accentIcon = false
     var showsChevron = false
+    var trailingSymbol: String? = nil
     var disabled = false
     let help: String
     let action: () -> Void
@@ -731,7 +768,11 @@ private struct SidebarFooterButton: View {
                     .foregroundStyle(accentIcon ? .primary : .secondary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                if showsChevron {
+                if let trailing = trailingSymbol {
+                    Image(systemName: trailing)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(Theme.textFaint)
+                } else if showsChevron {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(Theme.textFaint)
@@ -757,23 +798,26 @@ private struct StarterLooksPopover: View {
     let onPick: (StarterTemplate) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Starter Looks")
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Templates")
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 6)
                 .padding(.top, 2)
 
-            VStack(spacing: 2) {
-                ForEach(StarterTemplate.allCases) { template in
-                    StarterLookRow(template: template) {
-                        onPick(template)
+            ScrollView {
+                VStack(spacing: 3) {
+                    ForEach(StarterTemplate.allCases) { template in
+                        StarterLookRow(template: template) {
+                            onPick(template)
+                        }
                     }
                 }
             }
+            .frame(maxHeight: 410)
         }
         .padding(10)
-        .frame(width: 264)
+        .frame(width: 288)
     }
 }
 
@@ -782,17 +826,33 @@ private struct StarterLookRow: View {
     let action: () -> Void
     @State private var hovered = false
 
+    private var accentTint: Color {
+        switch template {
+        case .sacredPlatonic: .indigo
+        case .saturnVoyager: .orange
+        case .prismKaleidoscope: .pink
+        case .celestialMandala: .cyan
+        case .cyberPrismGrid: .teal
+        case .starlightMixtape: .purple
+        case .solarEclipse: .yellow
+        case .vinylTitleDisc: .blue
+        case .animatedTiltEmblem: .mint
+        case .rotating3DDepth: .cyan
+        case .trueStereoV2: .indigo
+        }
+    }
+
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 9) {
+            HStack(spacing: 10) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(hovered ? Theme.accent.opacity(0.18) : Theme.surfaceElevated)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(accentTint.opacity(hovered ? 0.24 : 0.14))
                     Image(systemName: template.symbol)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(hovered ? Theme.accent : .secondary)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(accentTint)
                 }
-                .frame(width: 26, height: 26)
+                .frame(width: 28, height: 28)
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text(template.label)
@@ -807,10 +867,10 @@ private struct StarterLookRow: View {
                 }
                 Spacer(minLength: 0)
             }
-            .frame(height: 32)
-            .padding(.vertical, 3)
+            .frame(height: 36)
+            .padding(.vertical, 2)
             .padding(.horizontal, 6)
-            .background(hovered ? Theme.surfaceSubtle : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .background(hovered ? Theme.surfaceSubtle : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

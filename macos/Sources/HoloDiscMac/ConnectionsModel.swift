@@ -462,7 +462,7 @@ final class DepthStudio {
             if !asset.prompt.isEmpty { prompt = asset.prompt }
             if let model { imageModel = model }
             let isNB3 = asset.depthModel == DepthEstimationBackend.nanoBanana3DepthModelID
-            let estimatedWith = asset.depthModel.flatMap(DepthPro2Variant.init(rawValue:))
+            let estimatedWith = asset.depthModel.flatMap(DepthPro2Variant.resolve)
             if isNB3 {
                 depthBackend = .nanoBanana3
             } else if let estimatedWith {
@@ -612,7 +612,7 @@ final class DepthStudio {
 
         let engine = DepthPro2Engine.shared, run = runID
         phase = .preparing(engine.isReady(variant) ? nil : 0, engine.isReady(variant)
-            ? "Loading Depth Pro 2 \(variant.shortLabel)…" : "Downloading Depth Pro 2 \(variant.shortLabel)…")
+            ? "Loading Depth Anything V2 \(variant.shortLabel)…" : "Downloading Depth Anything V2 \(variant.shortLabel)…")
         try await engine.prepare(variant) { [weak self] fraction, status in
             Task { @MainActor in
                 guard let self, self.runID == run, case .preparing(let shown, _) = self.phase else { return }
@@ -636,7 +636,7 @@ final class DepthStudio {
         try Task.checkCancellation()
         showDepth(depth, normalMap: nil, normalPreviewData: nil, backend: .depthPro2, variant: variant,
                   asset: try? saved.get(), note: report.map {
-            "Depth Pro 2 \(variant.shortLabel) · \(Int(($0.inferenceSeconds * 1000).rounded())) ms · "
+            "Depth Anything V2 \(variant.shortLabel) · \(Int(($0.inferenceSeconds * 1000).rounded())) ms · "
                 + "\($0.outputWidth) × \($0.outputHeight)"
         })
         if case .failure(let error) = saved {

@@ -5,7 +5,7 @@ Thank you for contributing to HoloDisc.
 ## Development Setup
 
 ### Requirements
-- macOS 14.0+ (Apple silicon recommended; macOS 15+ for on-device Depth Pro 2 Core ML)
+- macOS 14.0+ (Apple silicon recommended; macOS 15+ for on-device Depth Anything V2 Core ML)
 - Xcode 16+ / Swift 6 toolchain
 
 ### Build & Run

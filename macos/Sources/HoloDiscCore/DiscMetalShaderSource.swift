@@ -148,7 +148,12 @@ fragment float4 disc_fragment(DiscOut in [[stage_in]],
                 minusRgb = mix(minusRgb, float3(0.96, 0.31, 0.71) * ml * 1.6, 0.65);
             }
             float3 tirBlack = float3(0.0078, 0.0118, 0.0235);
-            color = mix(color, tirBlack, 0.7) + plusRgb + minusRgb + trackRgb;
+            // Subtle ambient satin scatter on burned grating cells (matching real BD-R
+            // phase-change dye contrast in room light) so artwork stays faintly legible
+            // outside the narrow rainbow diffraction angle without faking spectral color.
+            float etched = pow(clamp(cell.r, 0.0, 1.0), 0.75) * inField;
+            float3 etchedSheen = float3(0.028, 0.036, 0.048) * etched * (0.65 + 0.35 * max(dot(N, V), 0.0));
+            color = mix(color, tirBlack, 0.7) + etchedSheen + plusRgb + minusRgb + trackRgb;
         }
         float band = smoothstep(INNER, INNER + 0.25, r) * (1.0 - smoothstep(OUTER - 0.25, OUTER, r));
         color += float3(0.012, 0.016, 0.024) * (1.0 - band);
@@ -198,7 +203,10 @@ fragment float4 mesh_fragment(MeshOut in [[stage_in]], constant DiscUniforms &u 
     float3 iri = max(xyzToRgb(cmf(420.0 + 260.0 * fract(nv * 1.7 + in.height * 0.12))), 0.0);
     float3 base = float3(0.06, 0.08, 0.11) + float3(0.13, 0.42, 0.56) * diff;
     float3 color = base + iri * 0.18 + float3(0.85, 0.92, 1.0) * spec * 0.6;
-    return float4(pow(clamp(color, 0.0, 1.0), float3(1.0 / 2.2)), u.overlay.x);
+    // Recessed hologram geometry (z < 0, sitting inside/behind the disc plane) stays
+    // clearly visible with subtle depth translucency so it reads as sitting behind the glass.
+    float alpha = in.height < 0.0 ? u.overlay.x * 0.76 : u.overlay.x;
+    return float4(pow(clamp(color, 0.0, 1.0), float3(1.0 / 2.2)), alpha);
 }
 """#
 }

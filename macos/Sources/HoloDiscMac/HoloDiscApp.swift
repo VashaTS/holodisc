@@ -7,6 +7,7 @@ struct HoloDiscApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var model = StudioModel.shared
     @State private var appearance = AppearanceManager.shared
+    @State private var installer = AppInstallCoordinator.shared
 
     var body: some Scene {
         // One studio, one window. A unique `Window` (not a `WindowGroup`): opening a project
@@ -19,6 +20,14 @@ struct HoloDiscApp: App {
         .defaultSize(width: 1460, height: 900)
         .windowToolbarStyle(.unified)
         .commands {
+            CommandGroup(after: .appInfo) {
+                if installer.isOutsideApplications {
+                    Divider()
+                    Button("Install to Applications…") {
+                        installer.showInstallSheet = true
+                    }
+                }
+            }
             CommandGroup(replacing: .undoRedo) {
                 Button("Undo") { model.undo() }.keyboardShortcut("z").disabled(!model.canUndo)
                 Button("Redo") { model.redo() }.keyboardShortcut("z", modifiers: [.command, .shift]).disabled(!model.canRedo)
@@ -50,7 +59,7 @@ struct HoloDiscApp: App {
                         }
                     }
                 }
-                Button("Photo → 3D Hologram (Depth Pro 2)…") { model.openDepthStudio() }
+                Button("Photo → 3D Hologram…") { model.openDepthStudio() }
                     .keyboardShortcut("d", modifiers: [.command, .shift])
                     .disabled(model.meshy.isWorking)
                 Button("AI 3D Model (Meshy)…") { model.openMeshyStudio() }
@@ -67,6 +76,7 @@ struct HoloDiscApp: App {
             }
             CommandGroup(replacing: .importExport) {
                 Button("Import…") { model.chooseImport() }.keyboardShortcut("i")
+                Button("Import Reference Photo Guide…") { model.chooseReferenceGuidePhoto() }
                 Button("Export .iso…") { model.exportISO() }.keyboardShortcut("e")
                 Button("Zoetrope Decal…") { model.showZoetropeSheet = true }.keyboardShortcut("p", modifiers: [.command, .shift])
                 Divider()
@@ -85,7 +95,7 @@ struct HoloDiscApp: App {
                 Button("Delete") { model.deleteSelection() }.keyboardShortcut(.delete, modifiers: [.command])
                     .disabled(!model.hasSelection)
                 Divider()
-                Menu("Starter Looks") {
+                Menu("Templates") {
                     ForEach(StarterTemplate.allCases) { t in Button(t.label) { model.applyTemplate(t) } }
                 }
             }
@@ -133,6 +143,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         GoogleFontLibrary.shared.registerCachedFonts()
         NSApp.activate(ignoringOtherApps: true)
         StudioSnapshotQA.runIfRequested()
+        StudioE2EHarness.runIfRequested()
     }
 
     /// Finder double-click / "Open With" / Dock drop: `.holodisc` projects
@@ -221,6 +232,7 @@ private extension ToolbarContent {
 
 struct ContentView: View {
     @Bindable var model: StudioModel
+    @State private var installer = AppInstallCoordinator.shared
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
@@ -258,12 +270,27 @@ struct ContentView: View {
             }
         }
         .tint(Theme.accent)
+        .overlay(alignment: .bottomTrailing) {
+            if model.hasBurnSession && !model.showBurnSheet {
+                BurnQueueDrawer(model: model)
+                    .padding(.trailing, (!model.showHome && model.showInspector) ? 326 : 18)
+                    .padding(.bottom, 18)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy(duration: 0.24, extraBounce: 0.04), value: model.hasBurnSession && !model.showBurnSheet)
         .sheet(isPresented: $model.showBurnSheet) { BurnSheetView(model: model) }
         .sheet(isPresented: $model.showMeshySheet) { MeshySheet(model: model) }
         .sheet(isPresented: $model.showDepthSheet) { DepthHologramSheet(model: model) }
         .sheet(isPresented: $model.showZoetropeSheet) { ZoetropeDecalSheetView(model: model) }
         .sheet(isPresented: $model.showOnboardingSheet) { AgentOnboardingSheet(model: model) }
-        .task { model.maybeShowOnboardingOnFirstLaunch() }
+        .sheet(isPresented: $installer.showInstallSheet) { InstallHoloDiscSheet(installer: installer) }
+        .task {
+            installer.checkOnLaunch()
+            if !installer.showInstallSheet {
+                model.maybeShowOnboardingOnFirstLaunch()
+            }
+        }
         .alert("HoloDisc", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
             Button("OK") { model.errorMessage = nil }
         } message: {
@@ -289,34 +316,31 @@ struct ContentView: View {
 
         ToolbarItem(placement: .navigation) {
             Menu {
+                Button { model.showOnboardingSheet = true } label: {
+                    Label("Connect Agents", systemImage: "sparkles")
+                }
                 Button { model.showZoetropeSheet = true } label: {
-                    Label("Zoetrope Decal…", systemImage: "record.circle")
+                    Label("Zoetrope Decal", systemImage: "record.circle")
                 }
                 Button { model.exportISO() } label: {
-                    Label("Export .iso…", systemImage: "square.and.arrow.down")
+                    Label("Export .iso", systemImage: "square.and.arrow.down")
                 }
                 .disabled(model.isBurning)
 
                 Button { model.openSavedAssets() } label: {
-                    Label("Saved 3D Assets…", systemImage: "tray")
+                    Label("Saved 3D Assets", systemImage: "tray")
                 }
                 .disabled(model.isGenerating)
-
-                Divider()
-
-                Button { model.showOnboardingSheet = true } label: {
-                    Label("Connect Agents…", systemImage: "sparkles")
-                }
             } label: {
                 Label("More Tools", systemImage: "ellipsis.circle")
             }
             .menuIndicator(.hidden)
-            .help("Export ISO, Zoetrope Decal, Saved 3D Assets, and Connect Agents")
+            .help("Connect Agents, Zoetrope Decal, Export ISO, and Saved 3D Assets")
         }
 
         ToolbarItem(placement: .principal) {
             StudioModePicker(selection: $model.mode)
-                .help("Design · Animate · Mixtape (⌘1 ⌘2 ⌘3)")
+                .help("Design · Animate · Files (⌘1 ⌘2 ⌘3)")
         }
         .hideSharedToolbarBackground()
 
@@ -336,16 +360,6 @@ struct ContentView: View {
             }
         }
         .hideSharedToolbarBackground()
-
-        if !model.showInspector {
-            if #available(macOS 26.0, *) {
-                ToolbarSpacer(.fixed, placement: .primaryAction)
-            }
-
-            ToolbarItem(placement: .primaryAction) {
-                inspectorToggleButton
-            }
-        }
     }
 
     private var inspectorToggleButton: some View {
@@ -371,6 +385,9 @@ private struct StudioModePicker: View {
                 let active = selection == mode
                 let isHovered = hovered == mode
                 Button {
+                    if selection != mode {
+                        HapticManager.shared.detent()
+                    }
                     if reduceMotion {
                         selection = mode
                     } else {
@@ -564,10 +581,10 @@ private struct BurnCapsuleGlassModifier: ViewModifier {
                 .background(baseTint, in: Capsule())
                 .overlay(Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.75))
         } else if #available(macOS 26.0, *) {
-            content
-                .background(baseTint, in: Capsule())
-                .glassEffect(.regular.tint(Theme.accent.opacity(hovered ? 0.55 : 0.42)).interactive(), in: .capsule)
-                .overlay(Capsule().strokeBorder(Color.white.opacity(hovered ? 0.34 : 0.22), lineWidth: 0.75))
+            GlassEffectContainer {
+                content
+                    .glassEffect(.regular.tint(Theme.accent.opacity(hovered ? 0.82 : 0.68)).interactive(), in: .capsule)
+            }
         } else {
             content
                 .background(baseTint, in: Capsule())

@@ -1,5 +1,11 @@
 # HoloDisc
 
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-0EA5E9?style=flat-square)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/blosmo/holodisc?style=flat-square&color=8B5CF6)](https://github.com/blosmo/holodisc/releases/latest)
+[![macOS 14+ Apple Silicon](https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-111827?style=flat-square&logo=apple&logoColor=white)](https://github.com/blosmo/holodisc/releases/latest)
+[![GitHub Stars](https://img.shields.io/github/stars/blosmo/holodisc?style=flat-square&color=F59E0B)](https://github.com/blosmo/holodisc/stargazers)
+[![Local-First: Zero Telemetry](https://img.shields.io/badge/Local--First-Zero%20Telemetry-10B981?style=flat-square)](https://holodisc.vercel.app/privacy/)
+
 **Burn real 3D rainbow holograms onto blank 25 GB Blu-ray discs** using an off-the-shelf USB Blu-ray writer.
 
 Every bright pixel on a HoloDisc is a physical diffraction grating etched directly into the disc's `0.32 µm` ISO/IEC 30190 `1-7PP` spiral data track, splitting white LED light into full-spectrum 3D depth and smooth horizontal stereo parallax—no lasers or optical tables required.
@@ -34,7 +40,7 @@ cd macos
 ./script/e2e.sh
 ```
 
-See [macos/README.md](macos/README.md) for architecture details, `.holodisc` project bundles, and optional Bring-Your-Own-Key (BYOK) AI configuration (Apple Depth Pro 2 Core ML, Gemini, Meshy 3D, ChatGPT).
+See [macos/README.md](macos/README.md) for architecture details, `.holodisc` project bundles, and optional Bring-Your-Own-Key (BYOK) AI configuration (Apache-2.0 Depth Anything V2 Core ML, Gemini, Meshy 3D, ChatGPT).
 
 ### CLI & BD-R Optical Encoder (`src/bd/`, `src/cli/`)
 

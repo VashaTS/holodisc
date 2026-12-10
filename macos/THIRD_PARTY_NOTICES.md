@@ -1,9 +1,9 @@
 # Third-Party Notices & Research Credits
 
-HoloDisc is licensed under the [MIT License](LICENSE) and has **zero external SwiftPM binary dependencies**. The optional runtime models, optical standards, and research foundations referenced by HoloDisc carry their own terms and attribution:
+HoloDisc is licensed under the [Apache License 2.0](LICENSE) and has **zero external SwiftPM binary dependencies**. The optional runtime models, optical standards, and research foundations referenced by HoloDisc carry their own terms and attribution:
 
 ## Optional On-Device ML Models (Downloaded Only on User Request)
-- **Apple Depth Pro 2 (Core ML):** Model weights are downloaded directly by the user only when selecting **Depth Pro 2 · On-Device** in Settings or Create 3D Hologram. Weights are governed by the **Apple ML Research Model License** and are never bundled inside this repository or release binaries.
+- **Depth Anything V2 Small (Core ML — `apple/coreml-depth-anything-v2-small`):** Model weights are downloaded directly by the user only when selecting **Depth Anything V2 · On-Device** in Settings or Create 3D Hologram. Weights are licensed under the **Apache 2.0 License** and are never bundled inside this repository or release binaries.
 
 ## Optical & Channel Coding Foundations
 - **ECMA-367 / Blu-ray Disc Recordable (BD-R) Physical Format:** Track pitch (`0.32 µm`), 1-7PP RLL modulation, cluster framing (`65,536` payload bytes / `32` sectors per cluster), EDC, and data scrambler polynomial.

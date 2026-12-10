@@ -40,11 +40,12 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 26) {
                 headerRow
                 projectGridSection
+                homeFooterRow
             }
             .frame(maxWidth: 780, maxHeight: .infinity, alignment: .topLeading)
             .padding(.horizontal, 36)
             .padding(.top, 52)
-            .padding(.bottom, 32)
+            .padding(.bottom, 26)
 
             if isDropTargeted {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -166,6 +167,52 @@ struct HomeView: View {
                 }
             }
             .scrollIndicators(.automatic)
+        }
+    }
+
+    private var homeFooterRow: some View {
+        HStack {
+            Button {
+                if let url = URL(string: "https://www.holodisc.app/#hardware") {
+                    NSWorkspace.shared.open(url)
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Theme.accent.opacity(0.14))
+                        Image(systemName: "opticaldisc")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .frame(width: 28, height: 28)
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Hardware Guide")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                        Text("Compatible USB BD-R burners, blank discs & viewing lights")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 4)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Theme.line, lineWidth: 0.75)
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Open https://www.holodisc.app/#hardware")
+
+            Spacer()
         }
     }
 

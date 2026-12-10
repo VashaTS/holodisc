@@ -74,4 +74,70 @@ struct MetalPipelineTests {
         let back = try #require(settings.discPoint(view: v, aspect: Float(w) / Float(h)))
         #expect(abs(back.y + 40) < 0.05)
     }
+
+    @Test func burnedGratingStaysFaintlyVisibleOutsideDiffractionSweetSpot() throws {
+        let device = try #require(MTLCreateSystemDefaultDevice(), "Metal device")
+        let renderer = try DiscRenderer(device: device)
+        let project = DiscProject.starter()
+        let field = MultiviewProjector.project(project, options: .init(radialBins: 64, angularBins: 512, rasterSize: 256))
+
+        // Top-down camera + near-overhead lamp puts the whole disc outside the narrow rainbow glint.
+        renderer.settings.showOverlay = false
+        renderer.settings.cameraPitchDeg = 88
+        renderer.settings.lightElevationDeg = 86
+        renderer.settings.cameraDistanceMm = 175
+
+        renderer.updateField(.blank())
+        let blankPixels = try renderer.renderOffscreen(width: 240, height: 240)
+
+        renderer.updateField(field)
+        let etchedPixels = try renderer.renderOffscreen(width: 240, height: 240)
+
+        var lifted = 0
+        for i in stride(from: 0, to: blankPixels.count, by: 4) {
+            let db = Int(etchedPixels[i]) - Int(blankPixels[i])
+            let dg = Int(etchedPixels[i + 1]) - Int(blankPixels[i + 1])
+            let dr = Int(etchedPixels[i + 2]) - Int(blankPixels[i + 2])
+            if max(dr, max(dg, db)) >= 12 { lifted += 1 }
+        }
+        #expect(lifted > 400, "etched grating remains faintly legible even outside the rainbow sweet spot (\(lifted) px lifted)")
+    }
+
+    @Test func recessedNegativeZOffsetMeshStaysVisibleAboveDiscPlane() throws {
+        let device = try #require(MTLCreateSystemDefaultDevice(), "Metal device")
+        let renderer = try DiscRenderer(device: device)
+        let recessedProject = DiscProject(title: "RECESSED", layers: [
+            DiscLayer(
+                name: "Recessed Crescents",
+                content: .model3D(ParametricShape.crescent.mesh),
+                radiusMm: 40.5,
+                angleDeg: 90,
+                scale: 6.0,
+                depthScale: 0.7,
+                zOffsetMm: -8.0,
+                repeatCount: 6
+            )
+        ])
+        renderer.updateField(.blank())
+        renderer.updateMesh(MultiviewProjector.previewGeometry(recessedProject))
+        renderer.settings.cameraPitchDeg = 60
+        renderer.settings.lightElevationDeg = 45
+
+        renderer.settings.showOverlay = false
+        let withoutMesh = try renderer.renderOffscreen(width: 240, height: 240)
+
+        renderer.settings.showOverlay = true
+        let withMesh = try renderer.renderOffscreen(width: 240, height: 240)
+
+        var visibleMeshPixels = 0
+        for i in stride(from: 0, to: withoutMesh.count, by: 4) {
+            let diff = max(
+                abs(Int(withMesh[i]) - Int(withoutMesh[i])),
+                max(abs(Int(withMesh[i + 1]) - Int(withoutMesh[i + 1])),
+                    abs(Int(withMesh[i + 2]) - Int(withoutMesh[i + 2])))
+            )
+            if diff > 25 { visibleMeshPixels += 1 }
+        }
+        #expect(visibleMeshPixels > 300, "recessed zOffsetMm=-8 3D mesh must not be occluded by disc plane (\(visibleMeshPixels) px)")
+    }
 }

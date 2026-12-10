@@ -430,7 +430,7 @@ struct MultiAgentReviewView: View {
                 text: availableCount == 0
                     ? "Connect Agents"
                     : "\(availableCount) Agent\(availableCount == 1 ? "" : "s") Ready",
-                symbol: availableCount == 0 ? "person.2.slash" : "checkmark.shield",
+                symbol: availableCount == 0 ? "person.2.slash" : "checklist",
                 tone: availableCount == 0 ? .warn : .ok
             )
 
@@ -572,7 +572,7 @@ struct MultiAgentReviewView: View {
                     } label: {
                         Label(
                             count > 1 ? "Run \(count)-Agent Review" : "Run Hologram Review",
-                            systemImage: "checkmark.shield"
+                            systemImage: "checklist"
                         )
                         .frame(maxWidth: .infinity)
                     }

@@ -95,7 +95,7 @@ struct AgentProviderRow: View {
                         .pickerStyle(.menu)
                         .labelsHidden()
                         .controlSize(.small)
-                        .frame(width: 132)
+                        .frame(width: 146, alignment: .trailing)
                         .help("Model for \(provider.displayName)")
 
                         if showReviewToggle {

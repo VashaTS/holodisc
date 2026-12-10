@@ -1,63 +1,63 @@
 import CoreGraphics
 import CoreML
+import CoreVideo
 import Foundation
 import os
 
 // MARK: - Variants
 
-/// The Depth Pro 2 Core ML packages Apple publishes at
-/// `huggingface.co/apple/DepthPro2-coreml`. The weights are under the Apple
-/// ML Research Model license (research use only): HoloDisc downloads them at
-/// run time and never ships them.
+/// Apache-2.0 Depth Anything V2 Small Core ML packages published at
+/// `huggingface.co/apple/coreml-depth-anything-v2-small`. Downloaded on demand
+/// at run time and never bundled inside the app repository.
 public enum DepthPro2Variant: String, CaseIterable, Identifiable, Sendable, Codable {
-    case small = "depthpro2-s_w4"
-    case base = "depthpro2-b_w4"
-    case large = "depthpro2-l_w4"
+    case small = "DepthAnythingV2SmallF16P6"
+    case base = "DepthAnythingV2SmallF16"
+    case large = "DepthAnythingV2SmallF32"
 
-    /// Root of the published files.
-    public static let repositoryURL = URL(string: "https://huggingface.co/apple/DepthPro2-coreml/resolve/main")!
+    /// Root of the published Apache-2.0 Core ML files.
+    public static let repositoryURL = URL(string: "https://huggingface.co/apple/coreml-depth-anything-v2-small/resolve/main")!
     /// The three files of every package, relative to the package folder.
     static let filePaths = ["Manifest.json", "Data/com.apple.CoreML/model.mlmodel",
                             "Data/com.apple.CoreML/weights/weight.bin"]
 
     public var id: String { rawValue }
-    /// Folder name of the package, e.g. `depthpro2-s_w4.mlpackage`.
+    /// Folder name of the package, e.g. `DepthAnythingV2SmallF16P6.mlpackage`.
     public var packageName: String { "\(rawValue).mlpackage" }
 
     public var shortLabel: String {
         switch self {
-        case .small: "S"
-        case .base: "B"
-        case .large: "L"
+        case .small: "P6"
+        case .base: "FP16"
+        case .large: "FP32"
         }
     }
 
     public var label: String {
         switch self {
-        case .small: "Small"
-        case .base: "Base"
-        case .large: "Large"
+        case .small: "Compact (6-bit)"
+        case .base: "Balanced (FP16)"
+        case .large: "Full (FP32)"
         }
     }
 
-    /// Download size as the model card lists it.
+    /// Download size in megabytes.
     public var approximateDownloadMB: Int {
         switch self {
-        case .small: 51
-        case .base: 188
-        case .large: 891
+        case .small: 19
+        case .base: 50
+        case .large: 99
         }
     }
 
-    /// `S · 51 MB`
+    /// `P6 · 19 MB`
     public var sizeLabel: String { "\(shortLabel) · \(approximateDownloadMB) MB" }
 
     /// Exact size in bytes of each file, in `remoteFiles` order.
     var fileBytes: [Int64] {
         switch self {
-        case .small: [617, 1_515_717, 51_437_056]
-        case .base: [617, 1_516_748, 195_845_120]
-        case .large: [617, 2_660_607, 929_862_208]
+        case .small: [617, 416_488, 18_621_888]
+        case .base: [617, 399_433, 49_419_072]
+        case .large: [617, 366_829, 98_821_504]
         }
     }
 
@@ -68,12 +68,23 @@ public enum DepthPro2Variant: String, CaseIterable, Identifiable, Sendable, Coda
     public var remoteFiles: [(path: String, url: URL)] {
         Self.filePaths.map { (path: $0, url: Self.repositoryURL.appending(path: "\(packageName)/\($0)")) }
     }
+
+    /// Maps current and legacy raw model IDs safely.
+    public static func resolve(_ raw: String) -> DepthPro2Variant? {
+        if let direct = DepthPro2Variant(rawValue: raw) { return direct }
+        switch raw {
+        case "depthpro2-s_w4": return .small
+        case "depthpro2-b_w4": return .base
+        case "depthpro2-l_w4": return .large
+        default: return nil
+        }
+    }
 }
 
 // MARK: - Errors
 
 public enum DepthPro2Error: Error, LocalizedError, Equatable {
-    /// Depth Pro 2 needs macOS 15 or later on Apple silicon.
+    /// Local Core ML depth needs macOS 15 or later on Apple silicon.
     case unsupportedOS
     case modelNotReady(DepthPro2Variant)
     /// Transport failure or a damaged file, with a user-facing detail.
@@ -88,17 +99,17 @@ public enum DepthPro2Error: Error, LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .unsupportedOS: "Depth Pro 2 needs a Mac with Apple silicon and macOS 15 or later."
+        case .unsupportedOS: "On-device Depth Anything V2 needs a Mac with Apple silicon and macOS 15 or later."
         case .modelNotReady(let variant):
-            "Depth Pro 2 \(variant.shortLabel) is not downloaded yet. Download the model first."
-        case .download(let detail): "Could not download Depth Pro 2. \(detail)"
-        case .http(let status, let file): "Could not download Depth Pro 2. Hugging Face returned \(status) for \(file)."
+            "Depth Anything V2 \(variant.shortLabel) is not downloaded yet. Download the model first."
+        case .download(let detail): "Could not download Depth Anything V2. \(detail)"
+        case .http(let status, let file): "Could not download Depth Anything V2. Hugging Face returned \(status) for \(file)."
         case .compile(let detail):
-            "The downloaded Depth Pro 2 model could not be prepared and was removed. Download it again. (\(detail))"
+            "The downloaded Depth Anything V2 model could not be prepared and was removed. Download it again. (\(detail))"
         case .badModel(let detail):
-            "This Depth Pro 2 model is not one HoloDisc can run (\(detail)). Delete it and download it again."
+            "This Depth Anything V2 model is not one HoloDisc can run (\(detail)). Delete it and download it again."
         case .badImage: "This image cannot be used for a depth map. Try another image."
-        case .inference(let detail): "Depth Pro 2 could not estimate depth. \(detail)"
+        case .inference(let detail): "Depth Anything V2 could not estimate depth. \(detail)"
         }
     }
 }
@@ -257,7 +268,7 @@ public actor DepthPro2Engine {
         }
         // Checked again: an overlapping call may have compiled the package while this one waited.
         if !isReady(variant) {
-            progress(1, "Preparing Depth Pro 2 \(variant.shortLabel) for this Mac…")
+            progress(1, "Preparing Depth Anything V2 \(variant.shortLabel) for this Mac…")
             try await compile(variant)
         }
         return compiledModelURL(for: variant)
@@ -492,11 +503,11 @@ public actor DepthPro2Engine {
         }
     }
 
-    /// `Downloading Depth Pro 2 S · 23 / 51 MB`
+    /// `Downloading Depth Anything V2 P6 · 12 / 19 MB`
     static func downloadStatus(_ variant: DepthPro2Variant, fraction: Double) -> String {
         let total = variant.approximateDownloadMB
         let done = Int((Double(total) * (fraction.isFinite ? min(1, max(0, fraction)) : 0)).rounded())
-        return "Downloading Depth Pro 2 \(variant.shortLabel) · \(done) / \(total) MB"
+        return "Downloading Depth Anything V2 \(variant.shortLabel) · \(done) / \(total) MB"
     }
 
     // MARK: Compile
@@ -561,11 +572,16 @@ public actor DepthPro2Engine {
 
     /// The model kept in memory between images.
     private struct LoadedModel {
+        enum Interface {
+            case image(inputName: String, outputName: String)
+            case multiArray(inputName: String, outputName: String, inputType: MLMultiArrayDataType)
+        }
+
         let variant: DepthPro2Variant
         let model: MLModel
         let functionName: String?
         let inputWidth: Int, inputHeight: Int
-        let inputType: MLMultiArrayDataType
+        let interface: Interface
         /// The model carries a temporal window and needs a state for every prediction.
         let isStateful: Bool
     }
@@ -573,8 +589,8 @@ public actor DepthPro2Engine {
     /// One inference on `image` with a fresh state. Throws `.modelNotReady` until `prepare` succeeded.
     ///
     /// The image is letterboxed into the model's input frame, so any aspect ratio keeps its
-    /// geometry; the returned map covers the image only, at the size it had inside that frame
-    /// (512 × 512 for a square image). The model stays loaded for the next image.
+    /// geometry; the returned map covers the image only, at the size it had inside that frame.
+    /// The model stays loaded for the next image.
     /// Throws `.unsupportedOS` before macOS 15 and on Intel Macs.
     public func estimateDepth(of image: CGImage, variant: DepthPro2Variant = .small) async throws -> DepthMap {
         #if arch(arm64)
@@ -590,8 +606,19 @@ public actor DepthPro2Engine {
         let started = ContinuousClock.now
         let layout = Self.prepareLetterboxLayout(sourceWidth: image.width, sourceHeight: image.height,
                                                  targetWidth: model.inputWidth, targetHeight: model.inputHeight)
-        guard let planes = Self.renderInputPlanes(image, layout: layout) else { throw DepthPro2Error.badImage }
-        let depth = try Self.predict(model, planes: planes, layout: layout)
+        let depth: DepthMap
+        switch model.interface {
+        case .image(let inputName, let outputName):
+            guard let pixelBuffer = Self.renderInputPixelBuffer(image, layout: layout) else {
+                throw DepthPro2Error.badImage
+            }
+            depth = try Self.predictImage(model, pixelBuffer: pixelBuffer, inputName: inputName,
+                                          outputName: outputName, layout: layout)
+        case .multiArray(let inputName, let outputName, let inputType):
+            guard let planes = Self.renderInputPlanes(image, layout: layout) else { throw DepthPro2Error.badImage }
+            depth = try Self.predictMultiArray(model, planes: planes, inputName: inputName,
+                                               outputName: outputName, inputType: inputType, layout: layout)
+        }
         lastInference = DepthPro2InferenceReport(
             variant: variant, functionName: model.functionName, modelLoadSeconds: loadSeconds,
             inferenceSeconds: (ContinuousClock.now - started) / .seconds(1), inputWidth: model.inputWidth,
@@ -638,8 +665,22 @@ public actor DepthPro2Engine {
         } catch {
             throw DepthPro2Error.inference(error.localizedDescription)
         }
-        // The frame size comes from the model: without the preferred function it is not 896 × 512.
         let description = model.modelDescription
+
+        // 1. Apache-2.0 Depth Anything V2 Core ML interface: image (CVPixelBuffer) -> depth (CVPixelBuffer / MLMultiArray)
+        if let imgInput = description.inputDescriptionsByName["image"]?.imageConstraint,
+           description.outputDescriptionsByName["depth"] != nil,
+           (1...DepthMap.maxDimension).contains(imgInput.pixelsWide),
+           (1...DepthMap.maxDimension).contains(imgInput.pixelsHigh) {
+            return LoadedModel(
+                variant: variant, model: model, functionName: functionName,
+                inputWidth: imgInput.pixelsWide, inputHeight: imgInput.pixelsHigh,
+                interface: .image(inputName: "image", outputName: "depth"),
+                isStateful: !description.stateDescriptionsByName.isEmpty
+            )
+        }
+
+        // 2. Multi-array interface (used by synthetic Core ML unit tests and custom tensor depth models)
         guard let frame = description.inputDescriptionsByName[frameName]?.multiArrayConstraint,
               description.outputDescriptionsByName[depthName] != nil else {
             throw DepthPro2Error.badModel(summary(of: description))
@@ -649,19 +690,27 @@ public actor DepthPro2Engine {
               (1...DepthMap.maxDimension).contains(shape[3]), [.float16, .float32].contains(frame.dataType) else {
             throw DepthPro2Error.badModel(summary(of: description))
         }
-        return LoadedModel(variant: variant, model: model, functionName: functionName, inputWidth: shape[3],
-                           inputHeight: shape[2], inputType: frame.dataType,
-                           isStateful: !description.stateDescriptionsByName.isEmpty)
+        return LoadedModel(
+            variant: variant, model: model, functionName: functionName,
+            inputWidth: shape[3], inputHeight: shape[2],
+            interface: .multiArray(inputName: frameName, outputName: depthName, inputType: frame.dataType),
+            isStateful: !description.stateDescriptionsByName.isEmpty
+        )
     }
 
     private static let frameName = "frame", depthName = "inverse_depth"
 
-    /// `inputs: frame Float16 [1, 3, 512, 896]; outputs: inverse_depth Float16 [1, 512, 896]`
+    /// `inputs: image Image [518, 392]; outputs: depth Image [518, 392]`
     private static func summary(of description: MLModelDescription) -> String {
         func list(_ features: [String: MLFeatureDescription]) -> String {
             features.isEmpty ? "none" : features.keys.sorted().map { name in
-                guard let array = features[name]?.multiArrayConstraint else { return "\(name) (not a multi-array)" }
-                return "\(name) \(typeName(array.dataType)) \(array.shape.map(\.intValue))"
+                if let array = features[name]?.multiArrayConstraint {
+                    return "\(name) \(typeName(array.dataType)) \(array.shape.map(\.intValue))"
+                }
+                if let img = features[name]?.imageConstraint {
+                    return "\(name) Image \(img.pixelsWide)×\(img.pixelsHigh)"
+                }
+                return "\(name) (unsupported)"
             }.joined(separator: ", ")
         }
         let inputs = list(description.inputDescriptionsByName), outputs = list(description.outputDescriptionsByName)
@@ -679,19 +728,17 @@ public actor DepthPro2Engine {
     }
 
     @available(macOS 15.0, *)
-    private static func predict(_ loaded: LoadedModel, planes: [Float], layout: LetterboxLayout) throws -> DepthMap {
+    private static func predictImage(
+        _ loaded: LoadedModel,
+        pixelBuffer: CVPixelBuffer,
+        inputName: String,
+        outputName: String,
+        layout: LetterboxLayout
+    ) throws -> DepthMap {
         let width = loaded.inputWidth, height = loaded.inputHeight
         let output: any MLFeatureProvider
         do {
-            let frame = try MLMultiArray(shape: [1, 3, height, width].map { NSNumber(value: $0) },
-                                         dataType: loaded.inputType)
-            guard store(planes, in: frame, width: width, height: height) else {
-                throw DepthPro2Error.inference("The image does not fit the model's \(width) × \(height) input.")
-            }
-            let input = try MLDictionaryFeatureProvider(dictionary: [frameName: MLFeatureValue(multiArray: frame)])
-            // A fresh state per image: the state is the model's temporal window over a video, and
-            // reusing it would blend unrelated images. Core ML raises on `makeState()` for a model
-            // without state, so that one gets a plain prediction.
+            let input = try MLDictionaryFeatureProvider(dictionary: [inputName: MLFeatureValue(pixelBuffer: pixelBuffer)])
             output = loaded.isStateful
                 ? try loaded.model.prediction(from: input, using: loaded.model.makeState())
                 : try loaded.model.prediction(from: input)
@@ -700,15 +747,154 @@ public actor DepthPro2Engine {
         } catch {
             throw DepthPro2Error.inference(error.localizedDescription)
         }
-        guard let array = output.featureValue(for: depthName)?.multiArrayValue else {
-            throw DepthPro2Error.badModel("\(depthName) is not a multi-array")
+
+        let feature = output.featureValue(for: outputName)
+        if let depthBuffer = feature?.imageBufferValue {
+            let frame = try readPixelBufferFrame(depthBuffer, outputName: outputName)
+            guard frame.width == width, frame.height == height else {
+                throw DepthPro2Error.badModel("\(outputName) is \(frame.width) × \(frame.height) for a \(width) × \(height) frame")
+            }
+            return cropDepth(frame.values, layout: layout)
+        }
+        if let array = feature?.multiArrayValue {
+            let frame = try readFrame(array)
+            guard frame.width == width, frame.height == height else {
+                throw DepthPro2Error.badModel("\(outputName) is \(frame.width) × \(frame.height) for a \(width) × \(height) frame")
+            }
+            return cropDepth(frame.values, layout: layout)
+        }
+        throw DepthPro2Error.badModel("\(outputName) is neither an image buffer nor a multi-array")
+    }
+
+    @available(macOS 15.0, *)
+    private static func predictMultiArray(
+        _ loaded: LoadedModel,
+        planes: [Float],
+        inputName: String,
+        outputName: String,
+        inputType: MLMultiArrayDataType,
+        layout: LetterboxLayout
+    ) throws -> DepthMap {
+        let width = loaded.inputWidth, height = loaded.inputHeight
+        let output: any MLFeatureProvider
+        do {
+            let frame = try MLMultiArray(shape: [1, 3, height, width].map { NSNumber(value: $0) },
+                                         dataType: inputType)
+            guard store(planes, in: frame, width: width, height: height) else {
+                throw DepthPro2Error.inference("The image does not fit the model's \(width) × \(height) input.")
+            }
+            let input = try MLDictionaryFeatureProvider(dictionary: [inputName: MLFeatureValue(multiArray: frame)])
+            output = loaded.isStateful
+                ? try loaded.model.prediction(from: input, using: loaded.model.makeState())
+                : try loaded.model.prediction(from: input)
+        } catch let error as DepthPro2Error {
+            throw error
+        } catch {
+            throw DepthPro2Error.inference(error.localizedDescription)
+        }
+        guard let array = output.featureValue(for: outputName)?.multiArrayValue else {
+            throw DepthPro2Error.badModel("\(outputName) is not a multi-array")
         }
         let frame = try readFrame(array)
         guard frame.width == width, frame.height == height else {
-            let found = "\(depthName) is \(frame.width) × \(frame.height) for a \(width) × \(height) frame"
+            let found = "\(outputName) is \(frame.width) × \(frame.height) for a \(width) × \(height) frame"
             throw DepthPro2Error.badModel(found)
         }
         return cropDepth(frame.values, layout: layout)
+    }
+
+    /// Renders a letterboxed `CGImage` (with edge-extended neutral backdrop) into a `32BGRA` `CVPixelBuffer`.
+    static func renderInputPixelBuffer(_ image: CGImage, layout: LetterboxLayout) -> CVPixelBuffer? {
+        guard layout.isUsable, let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let width = layout.targetWidth, height = layout.targetHeight
+        var buffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferCGImageCompatibilityKey: true, kCVPixelBufferCGBitmapContextCompatibilityKey: true] as CFDictionary,
+            &buffer
+        )
+        guard status == kCVReturnSuccess, let pixelBuffer = buffer else { return nil }
+        CVPixelBufferLockBaseAddress(pixelBuffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
+
+        guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        guard let ctx = CGContext(
+            data: base, width: width, height: height, bitsPerComponent: 8, bytesPerRow: bytesPerRow,
+            space: space, bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        ) else { return nil }
+
+        let left = layout.cropX, right = left + layout.cropWidth - 1
+        let top = layout.cropY, bottom = top + layout.cropHeight - 1
+        let rect = CGRect(x: left, y: height - 1 - bottom, width: layout.cropWidth, height: layout.cropHeight)
+        let backdrop = CGFloat(backdropLevel) / 255
+        ctx.setFillColor(red: backdrop, green: backdrop, blue: backdrop, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: rect)
+
+        // Edge-extend margins so Core ML depth never sees a hard letterbox step.
+        let strideU32 = bytesPerRow / 4
+        let pixels = base.assumingMemoryBound(to: UInt32.self)
+        for y in top...bottom {
+            let row = pixels + y * strideU32
+            if left > 0 { row.update(repeating: row[left], count: left) }
+            if right + 1 < width { (row + right + 1).update(repeating: row[right], count: width - 1 - right) }
+        }
+        for y in 0..<top { (pixels + y * strideU32).update(from: pixels + top * strideU32, count: width) }
+        for y in (bottom + 1)..<height { (pixels + y * strideU32).update(from: pixels + bottom * strideU32, count: width) }
+        return pixelBuffer
+    }
+
+    /// Extracts row-major float disparity/inverse-depth values from a Core ML `CVPixelBuffer`.
+    static func readPixelBufferFrame(_ pixelBuffer: CVPixelBuffer, outputName: String) throws -> (width: Int, height: Int, values: [Float]) {
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        guard width > 0, height > 0, let base = CVPixelBufferGetBaseAddress(pixelBuffer) else {
+            throw DepthPro2Error.badModel("\(outputName) returned an empty image buffer")
+        }
+        let format = CVPixelBufferGetPixelFormatType(pixelBuffer)
+        var values = [Float](repeating: 0, count: width * height)
+
+        switch format {
+        case kCVPixelFormatType_OneComponent16Half:
+            let rowStride = bytesPerRow / MemoryLayout<Float16>.stride
+            let ptr = base.assumingMemoryBound(to: Float16.self)
+            for y in 0..<height {
+                let src = ptr + y * rowStride
+                let dstBase = y * width
+                for x in 0..<width { values[dstBase + x] = Float(src[x]) }
+            }
+        case kCVPixelFormatType_OneComponent32Float:
+            let rowStride = bytesPerRow / MemoryLayout<Float>.stride
+            let ptr = base.assumingMemoryBound(to: Float.self)
+            for y in 0..<height {
+                let src = ptr + y * rowStride
+                let dstBase = y * width
+                for x in 0..<width { values[dstBase + x] = src[x] }
+            }
+        case kCVPixelFormatType_OneComponent8:
+            let ptr = base.assumingMemoryBound(to: UInt8.self)
+            for y in 0..<height {
+                let src = ptr + y * bytesPerRow
+                let dstBase = y * width
+                for x in 0..<width { values[dstBase + x] = Float(src[x]) / 255.0 }
+            }
+        case kCVPixelFormatType_32BGRA, kCVPixelFormatType_32ARGB:
+            let ptr = base.assumingMemoryBound(to: UInt8.self)
+            let offset = format == kCVPixelFormatType_32BGRA ? 1 : 2
+            for y in 0..<height {
+                let src = ptr + y * bytesPerRow
+                let dstBase = y * width
+                for x in 0..<width { values[dstBase + x] = Float(src[x * 4 + offset]) / 255.0 }
+            }
+        default:
+            throw DepthPro2Error.badModel("\(outputName) has unsupported pixel format \(format)")
+        }
+        return (width, height, values)
     }
 
     /// Write planar RGB (`3 × height × width`) into a `[1, 3, height, width]` multi-array in its own

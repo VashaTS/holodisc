@@ -562,10 +562,12 @@ public struct AgentSubscriptionManager: Sendable {
             } else {
                 args += ["--tools", ""]
             }
-            args.append(prompt)
+            // Terminate variadic options (--add-dir / --allowedTools) before the positional prompt.
+            args += ["--", prompt]
 
         case .antigravity:
-            args = ["--output-format", "text", "--disable-slash-commands"]
+            let outputFormat = jsonSchema != nil ? "json" : "text"
+            args = ["--output-format", outputFormat, "--disable-slash-commands"]
             if !model.isEmpty { args += ["--model", model] }
             if let effort, !effort.isEmpty { args += ["--effort", effort] }
             if let jsonSchema {
@@ -611,6 +613,9 @@ public struct AgentSubscriptionManager: Sendable {
         let cleanStderr = Self.stripANSI(output.stderr).trimmingCharacters(in: .whitespacesAndNewlines)
 
         if output.exitCode == 0 && !cleanStdout.isEmpty {
+            if provider == .antigravity && jsonSchema != nil {
+                return Self.unwrapAntigravityJSONEnvelope(cleanStdout)
+            }
             return cleanStdout
         }
 
@@ -724,5 +729,26 @@ public struct AgentSubscriptionManager: Sendable {
         text.split(separator: "\n")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first(where: { !$0.isEmpty }) ?? ""
+    }
+
+    /// Unwraps `agy --output-format json --json-schema ...` envelopes (`structured_output` or `response`)
+    /// into the raw structured JSON payload expected by downstream parsers.
+    static func unwrapAntigravityJSONEnvelope(_ raw: String) -> String {
+        guard let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return raw
+        }
+        if let structured = obj["structured_output"],
+           !(structured is NSNull),
+           JSONSerialization.isValidJSONObject(structured),
+           let encoded = try? JSONSerialization.data(withJSONObject: structured, options: []),
+           let str = String(data: encoded, encoding: .utf8) {
+            return str
+        }
+        if let response = obj["response"] as? String {
+            let trimmed = response.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return raw
     }
 }

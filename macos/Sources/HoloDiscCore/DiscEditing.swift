@@ -133,17 +133,18 @@ public enum PolarSnap {
                             radiusRange: ClosedRange<Double> = 20...58) -> PolarSnapResult {
         var r = min(radiusRange.upperBound, max(radiusRange.lowerBound, radiusMm))
         var a = DiscLayer.normalizedAngle(angleDeg)
+        guard enabled else {
+            return PolarSnapResult(radiusMm: r, angleDeg: a, ring: nil, axis: nil)
+        }
         var ring: Double?
         var axis: Double?
         if let near = rings.min(by: { abs($0 - r) < abs($1 - r) }), abs(near - r) <= ringMagnetMm {
             r = min(radiusRange.upperBound, max(radiusRange.lowerBound, near))
             ring = near
         }
-        if enabled {
-            a = DiscLayer.normalizedAngle((a / angleStepDeg).rounded() * angleStepDeg)
-        }
+        a = DiscLayer.normalizedAngle((a / angleStepDeg).rounded() * angleStepDeg)
         if let near = axes.min(by: { DiscHitTester.angularDistance($0, a) < DiscHitTester.angularDistance($1, a) }),
-           DiscHitTester.angularDistance(near, a) <= (enabled ? 0.01 : axisMagnetDeg) {
+           DiscHitTester.angularDistance(near, a) <= 0.01 {
             a = near
             axis = near
         }
@@ -198,14 +199,30 @@ public struct StudioHistory<State: Equatable>: Sendable where State: Sendable {
 // MARK: - Starter templates
 
 public enum StarterTemplate: String, Sendable, CaseIterable, Identifiable {
-    case vinylTitleDisc, celestialMandala, animatedTiltEmblem, rotating3DDepth, trueStereoV2
+    case sacredPlatonic
+    case saturnVoyager
+    case prismKaleidoscope
+    case celestialMandala
+    case cyberPrismGrid
+    case starlightMixtape
+    case solarEclipse
+    case vinylTitleDisc
+    case animatedTiltEmblem
+    case rotating3DDepth
+    case trueStereoV2
 
     public var id: String { rawValue }
 
     public var label: String {
         switch self {
-        case .vinylTitleDisc: "Vinyl Title Disc"
+        case .sacredPlatonic: "Platonic Orrery"
+        case .saturnVoyager: "Voyager Golden Disc"
+        case .prismKaleidoscope: "Prism Kaleidoscope"
         case .celestialMandala: "Celestial Mandala"
+        case .cyberPrismGrid: "Prism Monolith"
+        case .starlightMixtape: "Mixtape Anthology"
+        case .solarEclipse: "Solar Eclipse"
+        case .vinylTitleDisc: "Vinyl Collector Disc"
         case .animatedTiltEmblem: "Animated Tilt Emblem"
         case .rotating3DDepth: "3D Rotating Depth"
         case .trueStereoV2: "True Stereo Showcase"
@@ -214,8 +231,14 @@ public enum StarterTemplate: String, Sendable, CaseIterable, Identifiable {
 
     public var subtitle: String {
         switch self {
-        case .vinylTitleDisc: "Curved title + label ring"
-        case .celestialMandala: "Stars, crescents & crystals in 3 arrays"
+        case .sacredPlatonic: "Layered icosahedra, dodecahedra & octahedra"
+        case .saturnVoyager: "Sculpted Saturn, orbital stars & golden title"
+        case .prismKaleidoscope: "6-fold mirrored crystals & floating hearts"
+        case .celestialMandala: "3D stars, crescents & tilted crystal crown"
+        case .cyberPrismGrid: "Floating monolith cubes, tori & rim title"
+        case .starlightMixtape: "Dual curved arcs, sculpted heart & star ring"
+        case .solarEclipse: "Radiant corona spikes, crescents & halos"
+        case .vinylTitleDisc: "Curved title, seal ring & twin star accents"
         case .animatedTiltEmblem: "Bolt emblem that spins as you tilt"
         case .rotating3DDepth: "6 rotating 3D cube-crystals across 4 tilt views"
         case .trueStereoV2: "Straight-on binocular cube-crystal + z=0 reticle"
@@ -224,8 +247,14 @@ public enum StarterTemplate: String, Sendable, CaseIterable, Identifiable {
 
     public var symbol: String {
         switch self {
-        case .vinylTitleDisc: "opticaldisc"
+        case .sacredPlatonic: "pentagon"
+        case .saturnVoyager: "globe"
+        case .prismKaleidoscope: "snowflake"
         case .celestialMandala: "sparkles"
+        case .cyberPrismGrid: "cube.transparent"
+        case .starlightMixtape: "music.note"
+        case .solarEclipse: "sun.max"
+        case .vinylTitleDisc: "opticaldisc"
         case .animatedTiltEmblem: "bolt.circle"
         case .rotating3DDepth: "rotate.3d"
         case .trueStereoV2: "eyeglasses"
@@ -234,26 +263,427 @@ public enum StarterTemplate: String, Sendable, CaseIterable, Identifiable {
 
     public func project(title: String = "HOLODISC") -> DiscProject {
         switch self {
-        case .vinylTitleDisc:
+        case .sacredPlatonic:
             return DiscProject(title: title, layers: [
-                DiscLayer(name: "Seal Ring", content: .model3D(ParametricShape.sealRing.mesh), radiusMm: 41,
-                          angleDeg: 270, scale: 8, depthScale: 0.5, carrierPeriodUm: 0.9),
-                DiscLayer(name: title, content: .curvedText3D(CurvedTextSpec(text: title, fontSizeMm: 6, trackingEm: 0.14)),
-                          radiusMm: 50, angleDeg: 90, scale: 1, curveAroundDisc: true, carrierPeriodUm: 1.02),
-                DiscLayer(name: "SIDE A · 33⅓",
-                          content: .curvedText3D(CurvedTextSpec(text: "SIDE A · 33⅓", fontSizeMm: 4,
-                                                                flipForBottomArc: true)),
-                          radiusMm: 48, angleDeg: 270, scale: 1, curveAroundDisc: true, carrierPeriodUm: 1.19),
+                DiscLayer(
+                    name: "Inner Octahedra",
+                    content: .model3D(ParametricShape.octahedron.mesh),
+                    radiusMm: 29,
+                    angleDeg: 30,
+                    scale: 4.4,
+                    yaw3DDeg: 18,
+                    pitch3DDeg: 22,
+                    depthScale: 0.75,
+                    zOffsetMm: 3,
+                    carrierPeriodUm: 0.86,
+                    spectralTint: .prismNebula,
+                    repeatCount: 6
+                ),
+                DiscLayer(
+                    name: "Dodecahedron Orbit",
+                    content: .model3D(ParametricShape.dodecahedron.mesh),
+                    radiusMm: 40.5,
+                    angleDeg: 90,
+                    scale: 5.8,
+                    yaw3DDeg: -22,
+                    pitch3DDeg: 26,
+                    depthScale: 0.85,
+                    zOffsetMm: -5,
+                    carrierPeriodUm: 1.04,
+                    spectralTint: .prismSolar,
+                    repeatCount: 6
+                ),
+                DiscLayer(
+                    name: "Icosahedron Crown",
+                    content: .model3D(ParametricShape.icosahedron.mesh),
+                    radiusMm: 52,
+                    angleDeg: 105,
+                    scale: 4.1,
+                    yaw3DDeg: 24,
+                    pitch3DDeg: 18,
+                    depthScale: 0.75,
+                    zOffsetMm: 6,
+                    carrierPeriodUm: 0.66,
+                    spectralTint: .electricBlue,
+                    repeatCount: 12
+                ),
             ])
+
+        case .saturnVoyager:
+            return DiscProject(title: title, layers: [
+                DiscLayer(
+                    name: "Harmonic Ring",
+                    content: .model3D(ParametricShape.torus.mesh),
+                    radiusMm: 28.5,
+                    angleDeg: 90,
+                    scale: 2.6,
+                    pitch3DDeg: 18,
+                    depthScale: 0.55,
+                    zOffsetMm: -2,
+                    carrierPeriodUm: 0.90,
+                    spectralTint: .neutral,
+                    repeatCount: 12
+                ),
+                DiscLayer(
+                    name: "Flanking Stars",
+                    content: .model3D(ParametricShape.star.mesh),
+                    radiusMm: 41.5,
+                    angleDeg: 28,
+                    scale: 5.4,
+                    depthScale: 0.65,
+                    zOffsetMm: -4,
+                    carrierPeriodUm: 0.72,
+                    spectralTint: .electricBlue,
+                    symmetryMode: .mirrorX
+                ),
+                DiscLayer(
+                    name: "Saturn Centerpiece",
+                    content: .model3D(ParametricShape.saturn.mesh),
+                    radiusMm: 40.5,
+                    angleDeg: 270,
+                    scale: 11.2,
+                    yaw3DDeg: -18,
+                    pitch3DDeg: 22,
+                    roll3DDeg: -12,
+                    depthScale: 0.9,
+                    zOffsetMm: 8,
+                    carrierPeriodUm: 1.08,
+                    spectralTint: .warmGold
+                ),
+                DiscLayer(
+                    name: title,
+                    content: .curvedText3D(CurvedTextSpec(text: title, fontSizeMm: 5.4, trackingEm: 0.18)),
+                    radiusMm: 51,
+                    angleDeg: 90,
+                    scale: 1,
+                    zOffsetMm: 4,
+                    curveAroundDisc: true,
+                    carrierPeriodUm: 1.02,
+                    spectralTint: .warmGold
+                ),
+                DiscLayer(
+                    name: "405 NM · OPTICAL EDITION",
+                    content: .curvedText3D(CurvedTextSpec(
+                        text: "405 NM · OPTICAL EDITION",
+                        fontSizeMm: 3.1,
+                        trackingEm: 0.20,
+                        flipForBottomArc: true
+                    )),
+                    radiusMm: 52.5,
+                    angleDeg: 270,
+                    scale: 1,
+                    zOffsetMm: 2,
+                    curveAroundDisc: true,
+                    carrierPeriodUm: 0.78,
+                    spectralTint: .electricBlue
+                ),
+            ])
+
+        case .prismKaleidoscope:
+            return DiscProject(title: title, layers: [
+                DiscLayer(
+                    name: "Inner Star Crown",
+                    content: .model3D(ParametricShape.star.mesh),
+                    radiusMm: 28,
+                    angleDeg: 90,
+                    scale: 3.1,
+                    depthScale: 0.6,
+                    zOffsetMm: 2,
+                    carrierPeriodUm: 0.96,
+                    spectralTint: .prismSolar,
+                    repeatCount: 12
+                ),
+                DiscLayer(
+                    name: "Floating Hearts",
+                    content: .model3D(ParametricShape.heart.mesh),
+                    radiusMm: 37.5,
+                    angleDeg: 60,
+                    scale: 5.2,
+                    pitch3DDeg: 12,
+                    depthScale: 0.75,
+                    zOffsetMm: -4,
+                    carrierPeriodUm: 1.16,
+                    spectralTint: .crimson,
+                    repeatCount: 6
+                ),
+                DiscLayer(
+                    name: "Kaleidoscope Crystals",
+                    content: .model3D(ParametricShape.crystal.mesh),
+                    radiusMm: 48.5,
+                    angleDeg: 90,
+                    scale: 5.2,
+                    yaw3DDeg: 22,
+                    pitch3DDeg: 18,
+                    depthScale: 0.85,
+                    zOffsetMm: 5,
+                    carrierPeriodUm: 0.74,
+                    spectralTint: .prismSpectrum,
+                    repeatCount: 6,
+                    symmetryMode: .kaleidoscope,
+                    symmetrySpacing: 0.72
+                ),
+            ])
+
         case .celestialMandala:
             return DiscProject(title: title, layers: [
-                DiscLayer(name: "Inner Stars", content: .model3D(ParametricShape.star.mesh), radiusMm: 30,
-                          angleDeg: 90, scale: 5, depthScale: 0.6, carrierPeriodUm: 1.19, repeatCount: 8),
-                DiscLayer(name: "Crescents", content: .model3D(ParametricShape.crescent.mesh), radiusMm: 41,
-                          angleDeg: 90, scale: 5.5, depthScale: 0.6, carrierPeriodUm: 0.9, repeatCount: 6),
-                DiscLayer(name: "Crystal Border", content: .model3D(ParametricShape.crystal.mesh), radiusMm: 53,
-                          angleDeg: 105, scale: 4, depthScale: 0.7, carrierPeriodUm: 0.6, repeatCount: 12),
+                DiscLayer(
+                    name: "Inner Stars",
+                    content: .model3D(ParametricShape.star.mesh),
+                    radiusMm: 29.5,
+                    angleDeg: 90,
+                    scale: 4.8,
+                    depthScale: 0.65,
+                    zOffsetMm: 4,
+                    carrierPeriodUm: 1.19,
+                    spectralTint: .warmGold,
+                    repeatCount: 8
+                ),
+                DiscLayer(
+                    name: "Crescents",
+                    content: .model3D(ParametricShape.crescent.mesh),
+                    radiusMm: 40.5,
+                    angleDeg: 90,
+                    scale: 5.6,
+                    depthScale: 0.7,
+                    zOffsetMm: -5,
+                    carrierPeriodUm: 0.88,
+                    spectralTint: .electricBlue,
+                    repeatCount: 6
+                ),
+                DiscLayer(
+                    name: "Crystal Border",
+                    content: .model3D(ParametricShape.crystal.mesh),
+                    radiusMm: 52.5,
+                    angleDeg: 105,
+                    scale: 4.1,
+                    pitch3DDeg: 16,
+                    depthScale: 0.75,
+                    zOffsetMm: 6,
+                    carrierPeriodUm: 0.64,
+                    spectralTint: .prismNebula,
+                    repeatCount: 12
+                ),
             ])
+
+        case .cyberPrismGrid:
+            return DiscProject(title: title, layers: [
+                DiscLayer(
+                    name: "Inner Tetrahedra",
+                    content: .model3D(ParametricShape.tetrahedron.mesh),
+                    radiusMm: 28.5,
+                    angleDeg: 90,
+                    scale: 3.3,
+                    yaw3DDeg: 20,
+                    pitch3DDeg: 20,
+                    depthScale: 0.7,
+                    zOffsetMm: 2,
+                    carrierPeriodUm: 0.92,
+                    spectralTint: .emerald,
+                    repeatCount: 8
+                ),
+                DiscLayer(
+                    name: "Recessed Tori",
+                    content: .model3D(ParametricShape.torus.mesh),
+                    radiusMm: 39.5,
+                    angleDeg: 0,
+                    scale: 6.2,
+                    pitch3DDeg: 24,
+                    depthScale: 0.8,
+                    zOffsetMm: -6,
+                    carrierPeriodUm: 1.12,
+                    spectralTint: .prismSolar,
+                    repeatCount: 4
+                ),
+                DiscLayer(
+                    name: "Monolith Cubes",
+                    content: .model3D(ParametricShape.cube.mesh),
+                    radiusMm: 41,
+                    angleDeg: 45,
+                    scale: 7.2,
+                    yaw3DDeg: 35,
+                    pitch3DDeg: 28,
+                    depthScale: 0.9,
+                    zOffsetMm: 7,
+                    carrierPeriodUm: 0.76,
+                    spectralTint: .prismNebula,
+                    symmetryMode: .quad
+                ),
+                DiscLayer(
+                    name: title,
+                    content: .curvedText3D(CurvedTextSpec(text: title, fontSizeMm: 4.8, trackingEm: 0.22)),
+                    radiusMm: 52.5,
+                    angleDeg: 90,
+                    scale: 1,
+                    zOffsetMm: 3,
+                    curveAroundDisc: true,
+                    carrierPeriodUm: 1.02,
+                    spectralTint: .neutral
+                ),
+            ])
+
+        case .starlightMixtape:
+            return DiscProject(title: title, layers: [
+                DiscLayer(
+                    name: "Star Orbit",
+                    content: .model3D(ParametricShape.star.mesh),
+                    radiusMm: 28,
+                    angleDeg: 90,
+                    scale: 2.7,
+                    depthScale: 0.55,
+                    zOffsetMm: -2,
+                    carrierPeriodUm: 0.98,
+                    spectralTint: .warmGold,
+                    repeatCount: 8
+                ),
+                DiscLayer(
+                    name: "Twin Crescents",
+                    content: .model3D(ParametricShape.crescent.mesh),
+                    radiusMm: 38,
+                    angleDeg: 32,
+                    scale: 5.4,
+                    depthScale: 0.65,
+                    zOffsetMm: -3,
+                    carrierPeriodUm: 0.72,
+                    spectralTint: .electricBlue,
+                    symmetryMode: .mirrorX
+                ),
+                DiscLayer(
+                    name: "Sculpted Heart",
+                    content: .model3D(ParametricShape.heart.mesh),
+                    radiusMm: 37.5,
+                    angleDeg: 270,
+                    scale: 8.6,
+                    pitch3DDeg: 14,
+                    depthScale: 0.85,
+                    zOffsetMm: 6,
+                    carrierPeriodUm: 1.18,
+                    spectralTint: .crimson
+                ),
+                DiscLayer(
+                    name: title,
+                    content: .curvedText3D(CurvedTextSpec(text: title, fontSizeMm: 5.6, trackingEm: 0.16)),
+                    radiusMm: 51,
+                    angleDeg: 90,
+                    scale: 1,
+                    zOffsetMm: 4,
+                    curveAroundDisc: true,
+                    carrierPeriodUm: 1.05,
+                    spectralTint: .prismSolar
+                ),
+                DiscLayer(
+                    name: "HOLOGRAPHIC MIXTAPE · VOL. 1",
+                    content: .curvedText3D(CurvedTextSpec(
+                        text: "HOLOGRAPHIC MIXTAPE · VOL. 1",
+                        fontSizeMm: 3.3,
+                        trackingEm: 0.18,
+                        flipForBottomArc: true
+                    )),
+                    radiusMm: 51.5,
+                    angleDeg: 270,
+                    scale: 1,
+                    zOffsetMm: 2,
+                    curveAroundDisc: true,
+                    carrierPeriodUm: 0.80,
+                    spectralTint: .prismNebula
+                ),
+            ])
+
+        case .solarEclipse:
+            return DiscProject(title: title, layers: [
+                DiscLayer(
+                    name: "Solar Halos",
+                    content: .model3D(ParametricShape.torus.mesh),
+                    radiusMm: 29,
+                    angleDeg: 30,
+                    scale: 3.8,
+                    pitch3DDeg: 16,
+                    depthScale: 0.65,
+                    zOffsetMm: 3,
+                    carrierPeriodUm: 0.92,
+                    spectralTint: .prismSolar,
+                    repeatCount: 6
+                ),
+                DiscLayer(
+                    name: "Eclipse Crescents",
+                    content: .model3D(ParametricShape.crescent.mesh),
+                    radiusMm: 39.5,
+                    angleDeg: 90,
+                    scale: 6.0,
+                    depthScale: 0.75,
+                    zOffsetMm: -5,
+                    carrierPeriodUm: 1.24,
+                    spectralTint: .crimson,
+                    repeatCount: 6
+                ),
+                DiscLayer(
+                    name: "Corona Spikes",
+                    content: .model3D(ParametricShape.tetrahedron.mesh),
+                    radiusMm: 51.5,
+                    angleDeg: 90,
+                    scale: 4.5,
+                    pitch3DDeg: 14,
+                    depthScale: 0.8,
+                    zOffsetMm: 5,
+                    carrierPeriodUm: 1.14,
+                    spectralTint: .warmGold,
+                    repeatCount: 12
+                ),
+            ])
+
+        case .vinylTitleDisc:
+            return DiscProject(title: title, layers: [
+                DiscLayer(
+                    name: "Twin Stars",
+                    content: .model3D(ParametricShape.star.mesh),
+                    radiusMm: 41,
+                    angleDeg: 18,
+                    scale: 4.0,
+                    depthScale: 0.55,
+                    zOffsetMm: -2,
+                    carrierPeriodUm: 0.82,
+                    spectralTint: .electricBlue,
+                    symmetryMode: .mirrorX
+                ),
+                DiscLayer(
+                    name: "Seal Ring",
+                    content: .model3D(ParametricShape.sealRing.mesh),
+                    radiusMm: 40,
+                    angleDeg: 270,
+                    scale: 8.4,
+                    depthScale: 0.6,
+                    zOffsetMm: 4,
+                    carrierPeriodUm: 0.92,
+                    spectralTint: .prismSolar
+                ),
+                DiscLayer(
+                    name: title,
+                    content: .curvedText3D(CurvedTextSpec(text: title, fontSizeMm: 5.8, trackingEm: 0.16)),
+                    radiusMm: 50.5,
+                    angleDeg: 90,
+                    scale: 1,
+                    zOffsetMm: 3,
+                    curveAroundDisc: true,
+                    carrierPeriodUm: 1.02,
+                    spectralTint: .warmGold
+                ),
+                DiscLayer(
+                    name: "SIDE A · 33⅓",
+                    content: .curvedText3D(CurvedTextSpec(
+                        text: "SIDE A · 33⅓",
+                        fontSizeMm: 3.8,
+                        trackingEm: 0.14,
+                        flipForBottomArc: true
+                    )),
+                    radiusMm: 49.5,
+                    angleDeg: 270,
+                    scale: 1,
+                    zOffsetMm: 2,
+                    curveAroundDisc: true,
+                    carrierPeriodUm: 1.19,
+                    spectralTint: .prismNebula
+                ),
+            ])
+
         case .animatedTiltEmblem:
             var animation = DiscAnimation()
             animation.mode = .tiltFlipbook

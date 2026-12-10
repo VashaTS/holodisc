@@ -41,23 +41,41 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$BIN_DIR/HoloDiscMac" "$APP_BINARY"
 chmod +x "$APP_BINARY"
 
-echo "▸ icon"
+echo "▸ icon (Icon Composer actool → Assets.car + HoloDisc.icns)"
 APP_ICONS_SRC="$ROOT_DIR/Sources/HoloDiscMac/Resources/AppIcons"
-DEFAULT_ICON_PNG="$APP_ICONS_SRC/cat-scan.png"
-if [ -f "$DEFAULT_ICON_PNG" ]; then
-  cp "$DEFAULT_ICON_PNG" "$WORK_DIR/icon_1024.png"
+ICON_COMPOSER_SRC="$ROOT_DIR/Design/AppIcons/04-Cute-Cat-Scan-BDR.icon"
+if [ -d "$APP_ICONS_SRC" ]; then
   mkdir -p "$APP_BUNDLE/Contents/Resources/AppIcons"
   cp "$APP_ICONS_SRC"/*.png "$APP_BUNDLE/Contents/Resources/AppIcons/"
-else
-  swift "$ROOT_DIR/script/make_icon.swift" "$WORK_DIR/icon_1024.png"
 fi
-ICONSET="$WORK_DIR/HoloDisc.iconset"
-mkdir -p "$ICONSET"
-for s in 16 32 128 256 512; do
-  sips -z "$s" "$s" "$WORK_DIR/icon_1024.png" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
-  sips -z $((s * 2)) $((s * 2)) "$WORK_DIR/icon_1024.png" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
-done
-iconutil -c icns "$ICONSET" -o "$APP_BUNDLE/Contents/Resources/HoloDisc.icns"
+if [ -d "$ICON_COMPOSER_SRC" ] && command -v actool >/dev/null 2>&1; then
+  cp -R "$ICON_COMPOSER_SRC" "$WORK_DIR/HoloDisc.icon"
+  actool "$WORK_DIR/HoloDisc.icon" \
+    --compile "$APP_BUNDLE/Contents/Resources" \
+    --output-format human-readable-text \
+    --output-partial-info-plist "$WORK_DIR/icon-partial.plist" \
+    --app-icon HoloDisc \
+    --include-all-app-icons \
+    --enable-on-demand-resources NO \
+    --development-region en \
+    --target-device mac \
+    --minimum-deployment-target 14.0 \
+    --platform macosx >/dev/null
+else
+  DEFAULT_ICON_PNG="$APP_ICONS_SRC/cat-scan.png"
+  if [ -f "$DEFAULT_ICON_PNG" ]; then
+    cp "$DEFAULT_ICON_PNG" "$WORK_DIR/icon_1024.png"
+  else
+    swift "$ROOT_DIR/script/make_icon.swift" "$WORK_DIR/icon_1024.png"
+  fi
+  ICONSET="$WORK_DIR/HoloDisc.iconset"
+  mkdir -p "$ICONSET"
+  for s in 16 32 128 256 512; do
+    sips -z "$s" "$s" "$WORK_DIR/icon_1024.png" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
+    sips -z $((s * 2)) $((s * 2)) "$WORK_DIR/icon_1024.png" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
+  done
+  iconutil -c icns "$ICONSET" -o "$APP_BUNDLE/Contents/Resources/HoloDisc.icns"
+fi
 
 /usr/bin/python3 - "$APP_BUNDLE/Contents/Info.plist" "$BUNDLE_ID" <<'PY'
 import plistlib, sys
@@ -70,10 +88,11 @@ with open(sys.argv[1], "wb") as f:
         "CFBundleIdentifier": sys.argv[2],
         "CFBundleName": "HoloDisc",
         "CFBundleDisplayName": "HoloDisc",
-        "CFBundleIconFile": "HoloDisc.icns",
+        "CFBundleIconFile": "HoloDisc",
+        "CFBundleIconName": "HoloDisc",
         "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": "2.0.0",
-        "CFBundleVersion": "2",
+        "CFBundleShortVersionString": "1.0.0",
+        "CFBundleVersion": "1",
         "LSMinimumSystemVersion": "14.0",
         "LSApplicationCategoryType": "public.app-category.graphics-design",
         "NSPrincipalClass": "NSApplication",

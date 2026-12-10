@@ -14,9 +14,9 @@ private enum ZoetropePreviewMode: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .strobeLocked: "Strobe Locked"
-        case .rawSpin: "Raw Spin"
-        case .staticGuides: "Static + Guides"
+        case .strobeLocked: "Strobe"
+        case .rawSpin: "Spin"
+        case .staticGuides: "Cut Guides"
         }
     }
 
@@ -98,16 +98,16 @@ struct ZoetropeDecalSheetView: View {
             Divider()
             HStack(spacing: 0) {
                 previewStage
-                    .frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
                 Divider()
                 controlsPanel
-                    .frame(width: 440)
+                    .frame(width: 344)
                     .frame(maxHeight: .infinity)
             }
             Divider()
             footerBar
         }
-        .frame(minWidth: 940, idealWidth: 1020, minHeight: 620, idealHeight: 680)
+        .frame(minWidth: 780, idealWidth: 840, minHeight: 540, idealHeight: 590, maxHeight: 700)
         .tint(Theme.accent)
         .onAppear {
             let trimmed = model.project.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -139,37 +139,38 @@ struct ZoetropeDecalSheetView: View {
             .frame(width: 34, height: 34)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text("Zoetrope Decal Studio")
+                Text("Zoetrope Decal")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.primary)
-                Text(config.stock.shortLabel)
-                    .font(Theme.caption)
+                Text(String(format: "%.0f RPM · %d frames · %d fps",
+                            config.rpm, config.clampedFrameCount, Int(config.targetFPS.rounded())))
+                    .font(Theme.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
             Spacer()
             syncStatusPill
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
     }
 
     private var syncStatusPill: some View {
         let drift = config.angularDriftDegPerStep
         if !config.motionMode.isInPlace {
             return StatusPill(
-                text: String(format: "%@ · %+.1f°/step", config.motionMode.label, drift),
+                text: String(format: "%@ · %+.1f°", config.motionMode.label, drift),
                 symbol: "arrow.trianglehead.2.clockwise",
                 tone: .accent
             )
         } else if config.isHarmonicallyLocked {
             return StatusPill(
-                text: String(format: "Locked · %.1f Hz · 0.0° drift", config.syncStrobeHz),
+                text: String(format: "Locked · %.0f Hz", config.syncStrobeHz),
                 symbol: "checkmark.circle.fill",
                 tone: .ok
             )
         } else {
             return StatusPill(
-                text: String(format: "Drift %+.1f°/step", drift),
+                text: String(format: "Drift %+.1f°", drift),
                 symbol: "exclamationmark.triangle.fill",
                 tone: .warn
             )
@@ -181,7 +182,7 @@ struct ZoetropeDecalSheetView: View {
     private var previewStage: some View {
         ZStack {
             Theme.studioBackdrop
-            VStack(spacing: 14) {
+            VStack(spacing: 10) {
                 HStack(spacing: 10) {
                     Picker("Preview Mode", selection: $previewMode) {
                         ForEach(ZoetropePreviewMode.allCases) { mode in
@@ -190,7 +191,7 @@ struct ZoetropeDecalSheetView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .frame(maxWidth: 340)
+                    .frame(maxWidth: 320)
                     .help(previewMode.helpText)
 
                     Spacer()
@@ -199,25 +200,27 @@ struct ZoetropeDecalSheetView: View {
                         ProgressView().controlSize(.small)
                     }
                 }
-                .padding(.horizontal, 18)
-                .padding(.top, 14)
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
 
-                Spacer(minLength: 4)
-
-                spinningDiscTurntable
-                    .frame(width: 452, height: 452)
-
-                Spacer(minLength: 4)
+                GeometryReader { geo in
+                    let stageSize = max(240, min(410, min(geo.size.width - 16, geo.size.height - 8)))
+                    spinningDiscTurntable(stageSize: stageSize)
+                        .frame(width: stageSize, height: stageSize)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 transportAndTelemetryBar
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 14)
+                    .padding(.bottom, 12)
             }
         }
     }
 
-    private var spinningDiscTurntable: some View {
+    private func spinningDiscTurntable(stageSize: CGFloat) -> some View {
         let activeSpin = isPlaying && previewMode != .staticGuides
+        let discSize = stageSize * 0.90
         return TimelineView(.animation(paused: !activeSpin)) { context in
             let elapsed = activeSpin
                 ? pausedElapsed + max(0, context.date.timeIntervalSince(runStartDate))
@@ -245,62 +248,66 @@ struct ZoetropeDecalSheetView: View {
             ZStack {
                 // Soft platter shadow beneath the 120 mm disc.
                 Circle()
-                    .fill(Color.black.opacity(0.55))
-                    .frame(width: 422, height: 422)
-                    .blur(radius: 18)
-                    .offset(y: 6)
+                    .fill(Color.black.opacity(0.52))
+                    .frame(width: discSize + 2, height: discSize + 2)
+                    .blur(radius: 16)
+                    .offset(y: 5)
 
                 if let cgImage = cachedPreview {
                     Image(decorative: cgImage, scale: 1.0)
                         .resizable()
                         .interpolation(.high)
-                        .frame(width: 420, height: 420)
+                        .frame(width: discSize, height: discSize)
                         .rotationEffect(.radians(discAngleRad))
                 } else {
                     Circle()
                         .fill(Theme.panelRaised)
-                        .frame(width: 420, height: 420)
+                        .frame(width: discSize, height: discSize)
                         .overlay(ProgressView())
                 }
 
                 // Stationary 12 o'clock viewing gate reticle & live frame badge.
                 if showOverlays || previewMode == .staticGuides {
-                    viewingGateOverlay(activeFrame: activeFrame, isStatic: previewMode == .staticGuides)
+                    viewingGateOverlay(
+                        activeFrame: activeFrame,
+                        isStatic: previewMode == .staticGuides,
+                        stageSize: stageSize,
+                        discSize: discSize
+                    )
                 }
             }
         }
     }
 
-    private func viewingGateOverlay(activeFrame: Int, isStatic: Bool) -> some View {
+    private func viewingGateOverlay(activeFrame: Int, isStatic: Bool, stageSize: CGFloat, discSize: CGFloat) -> some View {
         let n = config.clampedFrameCount
         let sectorDeg = min(36.0, max(10.0, 360.0 / Double(n)))
         return ZStack {
             // 12 o'clock viewing gate framing arc at the outer edge.
-            VStack(spacing: 4) {
+            VStack(spacing: 3) {
                 HStack(spacing: 5) {
                     Circle()
                         .fill(isStatic ? Theme.warn : Theme.accent)
                         .frame(width: 6, height: 6)
                     Text(isStatic
-                         ? "12h INDEX · \(config.stock.shortLabel)"
-                         : String(format: "GATE 12h · FRAME %02d / %02d", activeFrame, n))
-                        .font(Theme.monoSmall)
-                        .monospacedDigit()
-                        .foregroundStyle(Theme.text)
+                         ? "12h Index · \(config.stock.shortLabel)"
+                         : String(format: "Gate 12h · Frame %02d / %02d", activeFrame, n))
+                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.primary)
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 9)
                 .padding(.vertical, 3)
-                .background(Theme.panel.opacity(0.88), in: Capsule())
-                .overlay(Capsule().strokeBorder(Theme.accent.opacity(0.55), lineWidth: 1))
+                .background(.black.opacity(0.64), in: Capsule())
+                .overlay(Capsule().strokeBorder(Theme.accent.opacity(0.45), lineWidth: 0.75))
 
                 // Subtle triangular pointer aiming down onto the 12 o'clock frame window.
                 Image(systemName: "arrowtriangle.down.fill")
-                    .font(.system(size: 8))
+                    .font(.system(size: 7.5))
                     .foregroundStyle(Theme.accent)
 
                 Spacer()
             }
-            .frame(height: 452)
+            .frame(height: stageSize)
 
             // Wedge gate bracket highlighting the 12 o'clock viewing window.
             ViewingGateWedgeShape(
@@ -309,68 +316,55 @@ struct ZoetropeDecalSheetView: View {
                 spanDegrees: sectorDeg
             )
             .stroke(Theme.accent.opacity(0.75), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
-            .frame(width: 420, height: 420)
+            .frame(width: discSize, height: discSize)
             .allowsHitTesting(false)
         }
         .allowsHitTesting(false)
     }
 
     private var transportAndTelemetryBar: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                Button {
-                    togglePlayback()
-                } label: {
-                    Label(isPlaying ? "Pause" : "Spin", systemImage: isPlaying ? "pause.fill" : "play.fill")
-                        .font(Theme.label)
-                        .frame(minWidth: 66)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(isPlaying ? Theme.panelRaised : Theme.accent)
-                .disabled(previewMode == .staticGuides)
-                .help("Play or pause the live spinning preview")
-
-                Button {
-                    config.spinDirection = config.spinDirection.toggled
-                } label: {
-                    Label(config.spinDirection.shortLabel, systemImage: config.spinDirection.symbol)
-                        .font(Theme.label)
-                }
-                .buttonStyle(.bordered)
-                .help("Flip spin direction CW ↔ CCW (automatically re-orders frames physically)")
-
-                Toggle(isOn: $showOverlays) {
-                    Label("Overlays", systemImage: "viewfinder")
-                        .font(Theme.label)
-                }
-                .toggleStyle(.button)
-                .controlSize(.regular)
-                .help("Toggle frame numbers 0..N-1, 12 o'clock viewing gate reticle, and cut rings")
-
-                Spacer()
-
-                Text(previewMode == .strobeLocked
-                     ? "Strobe @ \(Int(config.targetFPS.rounded())) fps"
-                     : previewMode == .rawSpin ? "60Hz Display" : "Flat 1:1 Inspection")
-                    .font(Theme.monoSmall)
-                    .foregroundStyle(Theme.textDim)
+        HStack(spacing: 8) {
+            Button {
+                togglePlayback()
+            } label: {
+                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .frame(width: 24, height: 22)
             }
+            .buttonStyle(.borderedProminent)
+            .tint(isPlaying ? Theme.panelRaised : Theme.accent)
+            .controlSize(.small)
+            .disabled(previewMode == .staticGuides)
+            .help(isPlaying ? "Pause spin" : "Play spin")
 
-            HStack(spacing: 12) {
-                Text(String(format: "Strobe %.1f Hz", config.syncStrobeHz))
-                Text("·")
-                Text(String(format: "Drift %+.1f°", config.angularDriftDegPerStep))
-                    .foregroundStyle(abs(config.angularDriftDegPerStep) < 0.05 ? Theme.ok : Theme.warn)
-                Text("·")
-                Text("Shutter ≤ \(config.formattedShutterSpeed)")
-                Text("·")
-                Text(String(format: "Rim %.2f m/s", config.rimTangentialSpeedMetersPerSecond))
+            Button {
+                config.spinDirection = config.spinDirection.toggled
+            } label: {
+                Label(config.spinDirection.shortLabel, systemImage: config.spinDirection.symbol)
+                    .font(Theme.caption)
             }
-            .font(Theme.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Flip spin direction CW ↔ CCW")
+
+            Toggle(isOn: $showOverlays) {
+                Label("Guides", systemImage: "viewfinder")
+                    .font(Theme.caption)
+            }
+            .toggleStyle(.button)
+            .tint(Theme.accent)
+            .controlSize(.small)
+            .help("Toggle viewing gate reticle and frame numbers")
+
+            Spacer(minLength: 6)
+
+            Text("Shutter ≤ \(config.formattedShutterSpeed)")
+                .font(Theme.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
         .glass(14)
     }
 
@@ -379,96 +373,296 @@ struct ZoetropeDecalSheetView: View {
     private var controlsPanel: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                sourceCard
-                rpmAndSyncCard
-                geometryAndPrintCard
+                sourceSection
+                Divider()
+                lookSection
+                Divider()
+                speedSection
+                advancedSection
             }
-            .padding(20)
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    // MARK: Card 1 — Animation Source & Palette
+    // MARK: 1 — Source
 
-    private var sourceCard: some View {
-        Card("Animation Source & Palette") {
-            VStack(alignment: .leading, spacing: 10) {
-                Picker("Source", selection: $config.sourceKind) {
-                    ForEach(ZoetropeSourceKind.allCases) { kind in
-                        Text(kind.label).tag(kind)
+    private var sourceSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("Source", selection: $config.sourceKind) {
+                ForEach(ZoetropeSourceKind.allCases) { kind in
+                    Text(kind.label).tag(kind)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            switch config.sourceKind {
+            case .preset:
+                presetSourceControls
+            case .activeProject:
+                activeProjectSummary
+            case .importedSequence:
+                importedSequenceControls
+            }
+        }
+    }
+
+    // MARK: 2 — Look
+
+    private var lookSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Text("Palette")
+                    .font(Theme.labelMedium)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 68, alignment: .leading)
+                Picker("Palette", selection: $config.palette) {
+                    ForEach(ZoetropePrintPalette.allCases) { pal in
+                        Text(pal.label).tag(pal)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+
+            HStack(spacing: 10) {
+                Text("Hub Label")
+                    .font(Theme.labelMedium)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 68, alignment: .leading)
+                TextField("HOLODISC", text: $config.title)
+                    .textFieldStyle(.roundedBorder)
+                    .font(Theme.label)
+            }
+        }
+    }
+
+    // MARK: 3 — Speed & Sync
+
+    private var speedSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Text("Camera FPS")
+                    .font(Theme.labelMedium)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 74, alignment: .leading)
+                Picker("Target FPS", selection: $config.targetFPS) {
+                    ForEach(ZoetropeTiming.fpsPresets, id: \.self) { fps in
+                        Text("\(Int(fps))").tag(fps)
                     }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
+            }
 
-                switch config.sourceKind {
-                case .preset:
-                    presetSourceControls
-                case .activeProject:
-                    activeProjectSummary
-                case .importedSequence:
-                    importedSequenceControls
+            InstrumentSlider(
+                label: "Turntable RPM",
+                value: $config.rpm,
+                range: 20...660,
+                format: { String(format: "%.0f RPM", $0) }
+            )
+
+            HStack(spacing: 5) {
+                ForEach(ZoetropeRPMPreset.all) { preset in
+                    let isSelected = abs(config.rpm - preset.rpm) < 0.25
+                    Button {
+                        config.rpm = preset.rpm
+                        config.targetFPS = preset.suggestedFPS
+                        config.frameCount = preset.suggestedFrames
+                    } label: {
+                        Text(preset.label)
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 24)
+                            .foregroundStyle(isSelected ? Color.white : Color.secondary)
+                            .background(
+                                isSelected ? Theme.accent : Theme.panelRaised,
+                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(isSelected ? Color.clear : Theme.line, lineWidth: 0.75)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help("\(preset.label) RPM · \(preset.detail)")
+                }
+            }
+
+            InstrumentSlider(
+                label: "Frames",
+                value: Binding(
+                    get: { Double(config.frameCount) },
+                    set: { config.frameCount = ZoetropeTiming.clampFrameCount(Int($0.rounded())) }
+                ),
+                range: Double(ZoetropeTiming.frameCountRange.lowerBound)...Double(ZoetropeTiming.frameCountRange.upperBound),
+                step: 1,
+                format: { "\(Int($0))" }
+            )
+
+            if !config.isHarmonicallyLocked {
+                HStack(spacing: 8) {
+                    Text(String(format: "Drift %+.1f°/step", config.angularDriftDegPerStep))
+                        .font(Theme.caption.monospacedDigit())
+                        .foregroundStyle(Theme.warn)
+                    Spacer()
+                    Button("Auto-Sync RPM") { config.syncRPMToFrames() }
+                        .controlSize(.small)
+                        .buttonStyle(.bordered)
+                }
+            }
+        }
+    }
+
+    // MARK: 4 — Advanced Disclosure
+
+    private var advancedSection: some View {
+        QuietDisclosure("Advanced Print & Sync") {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Text("Motion")
+                        .font(Theme.labelMedium)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Menu {
+                        Button("In Place (Exact Lock)") { config.motionMode = .inPlace }
+                        Divider()
+                        Button("Drift Forward (+1)") { config.motionMode = .drifting(stepOffset: 1) }
+                        Button("Drift Reverse (-1)") { config.motionMode = .drifting(stepOffset: -1) }
+                        Button("Drift Fast (+2)") { config.motionMode = .drifting(stepOffset: 2) }
+                        Button("Drift Fast Reverse (-2)") { config.motionMode = .drifting(stepOffset: -2) }
+                    } label: {
+                        Text(config.motionMode.label).font(Theme.caption)
+                    }
+                    .controlSize(.small)
+                    Button("Sync Frames") { config.syncFramesToRPM() }
+                        .controlSize(.small)
                 }
 
                 Divider()
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Print Palette").font(Theme.subsectionHeader).foregroundStyle(.secondary)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 126), spacing: 6)], spacing: 6) {
-                        ForEach(ZoetropePrintPalette.allCases) { pal in
-                            paletteChip(pal)
+                    Text("Disc Stock").font(Theme.subsectionHeader).foregroundStyle(.secondary)
+                    Picker("Disc Stock", selection: $stockKind) {
+                        ForEach(StockPickerKind.allCases) { kind in
+                            Text(kind.label).tag(kind)
                         }
                     }
-                    Text(config.palette.subtitle)
-                        .font(Theme.monoSmall)
-                        .foregroundStyle(Theme.textDim)
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .onChange(of: stockKind) { _, newKind in applyStockKind(newKind) }
+
+                    if stockKind == .custom {
+                        InstrumentSlider(label: "Inner Ø", value: $customInnerMm, range: 15...100, step: 0.5,
+                                         format: { String(format: "%.1f mm", $0) })
+                        InstrumentSlider(label: "Outer Ø", value: $customOuterMm, range: 40...119, step: 0.5,
+                                         format: { String(format: "%.1f mm", $0) })
+                            .onChange(of: customInnerMm) { _, _ in applyStockKind(.custom) }
+                            .onChange(of: customOuterMm) { _, _ in applyStockKind(.custom) }
+                    }
                 }
 
-                HStack(spacing: 8) {
-                    Text("Hub Label").font(Theme.label).foregroundStyle(Theme.textDim)
-                    TextField("HOLODISC", text: $config.title)
-                        .textFieldStyle(.roundedBorder)
-                        .font(Theme.label)
+                Divider()
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Print Sheet").font(Theme.subsectionHeader).foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Picker("Paper", selection: $config.paperSize) {
+                            ForEach(ZoetropePaperSize.allCases) { size in Text(size.label).tag(size) }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+
+                        Picker("Layout", selection: $config.sheetLayout) {
+                            ForEach(ZoetropeSheetLayout.allCases) { layout in Text(layout.label).tag(layout) }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+                    Toggle("Outer Strobe Rim", isOn: $config.includeOuterStrobeRim).font(Theme.caption)
+                    Toggle("Middle Counter-Track", isOn: $config.includeMiddleRing).font(Theme.caption)
+                    Toggle("Hub Specs Badge", isOn: $config.includeHubBadge).font(Theme.caption)
+                    Toggle("Cut Guides", isOn: $config.includeCutGuides).font(Theme.caption)
+                    Toggle("1.0 mm Ink Bleed", isOn: $config.includeBleed).font(Theme.caption)
+                    Toggle("50 mm Calibration Ruler", isOn: $config.includeCalibrationRuler).font(Theme.caption)
+                    Toggle("Technical Sync Caption", isOn: $config.includeTechnicalCaption).font(Theme.caption)
+                }
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+
+                if !warnings.isEmpty {
+                    Divider()
+                    ForEach(warnings) { warning in
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: warning.severity == .caution ? "exclamationmark.triangle.fill" : "info.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(warning.severity == .caution ? Theme.warn : Theme.accent)
+                            Text(warning.message)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 }
             }
+            .padding(12)
+            .studioGroupSurface(cornerRadius: 10)
         }
     }
 
     private var presetSourceControls: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+        VStack(alignment: .leading, spacing: 10) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
                 ForEach(ZoetropeArtPreset.allCases) { preset in
-                    ChipButton(
-                        title: preset.label,
-                        symbol: preset.symbol,
-                        selected: config.artPreset == preset
-                    ) {
+                    let selected = config.artPreset == preset
+                    Button {
                         config.artPreset = preset
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: preset.symbol)
+                                .font(.system(size: 11, weight: .medium))
+                                .frame(width: 14)
+                            Text(preset.label)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 9)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 28)
+                        .foregroundStyle(selected ? Color.white : Color.primary)
+                        .background(
+                            selected ? Theme.accent : Theme.panelRaised,
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(selected ? Color.clear : Theme.line, lineWidth: 0.75)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .buttonStyle(.plain)
                 }
             }
 
             if config.artPreset == .sculpted3DSpin {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("3D Shape").font(Theme.subsectionHeader).foregroundStyle(.secondary)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 94), spacing: 5)], spacing: 5) {
+                HStack(spacing: 10) {
+                    Text("3D Shape")
+                        .font(Theme.labelMedium)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 68, alignment: .leading)
+                    Picker("3D Shape", selection: $config.sculptedShape) {
                         ForEach(ParametricShape.allCases) { shape in
-                            ChipButton(
-                                title: shape.label,
-                                symbol: shape.symbol,
-                                selected: config.sculptedShape == shape
-                            ) {
-                                config.sculptedShape = shape
-                            }
+                            Label(shape.label, systemImage: shape.symbol).tag(shape)
                         }
                     }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
-
-            Text(config.artPreset.subtitle)
-                .font(Theme.monoSmall)
-                .foregroundStyle(Theme.textDim)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -563,270 +757,6 @@ struct ZoetropeDecalSheetView: View {
         }
     }
 
-    private func paletteChip(_ palette: ZoetropePrintPalette) -> some View {
-        let selected = config.palette == palette
-        let swatch = paletteSwatchColor(palette)
-        return Button {
-            config.palette = palette
-        } label: {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(swatch.0)
-                    .frame(width: 10, height: 10)
-                    .overlay(Circle().strokeBorder(swatch.1, lineWidth: 1.5))
-                Text(palette.label)
-                    .font(.system(size: 11, weight: .medium))
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .foregroundStyle(selected ? Theme.canvas : Theme.text)
-            .background(selected ? Theme.accent : Theme.panelRaised, in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? Color.clear : Theme.line))
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func paletteSwatchColor(_ palette: ZoetropePrintPalette) -> (Color, Color) {
-        switch palette {
-        case .obsidianGold: (Color(hex: 0x0C0E16), Color(hex: 0xF2C452))
-        case .holographicPrism: (Color(hex: 0x10142C), Color(hex: 0x38DDF8))
-        case .highContrastInk: (Color(hex: 0x0A0B0E), Color(hex: 0xF54536))
-        case .neonCyber: (Color(hex: 0x080A20), Color(hex: 0xFA38AD))
-        case .inkSaverMinimal: (Color.white, Color(hex: 0x1A2133))
-        }
-    }
-
-    // MARK: Card 2 — RPM & Strobe Sync
-
-    private var rpmAndSyncCard: some View {
-        Card("RPM & Strobe Sync") {
-            VStack(alignment: .leading, spacing: 10) {
-                // Target Camera / Strobe FPS presets
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Camera / Strobe FPS").font(Theme.subsectionHeader).foregroundStyle(.secondary)
-                    Picker("Target FPS", selection: $config.targetFPS) {
-                        ForEach(ZoetropeTiming.fpsPresets, id: \.self) { fps in
-                            Text("\(Int(fps)) fps").tag(fps)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                }
-
-                // Spin RPM slider + quick presets
-                InstrumentSlider(
-                    label: "Disc Spin Speed",
-                    value: $config.rpm,
-                    range: 20...660,
-                    format: { String(format: "%.1f RPM", $0) }
-                )
-
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 54), spacing: 5)], spacing: 5) {
-                    ForEach(ZoetropeRPMPreset.all) { preset in
-                        let isSelected = abs(config.rpm - preset.rpm) < 0.25
-                        Button {
-                            config.rpm = preset.rpm
-                            config.targetFPS = preset.suggestedFPS
-                            config.frameCount = preset.suggestedFrames
-                        } label: {
-                            Text(preset.label)
-                                .font(Theme.monoSmall)
-                                .monospacedDigit()
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 4)
-                                .foregroundStyle(isSelected ? Theme.canvas : Theme.text)
-                                .background(isSelected ? Theme.accent : Theme.panelRaised, in: RoundedRectangle(cornerRadius: 5))
-                                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(isSelected ? Color.clear : Theme.line))
-                        }
-                        .buttonStyle(.plain)
-                        .help("\(preset.label) RPM · \(preset.detail)")
-                    }
-                }
-
-                // Frame count slider
-                InstrumentSlider(
-                    label: "Animation Frames (N)",
-                    value: Binding(
-                        get: { Double(config.frameCount) },
-                        set: { config.frameCount = ZoetropeTiming.clampFrameCount(Int($0.rounded())) }
-                    ),
-                    range: Double(ZoetropeTiming.frameCountRange.lowerBound)...Double(ZoetropeTiming.frameCountRange.upperBound),
-                    step: 1,
-                    format: { "\(Int($0)) frames" }
-                )
-
-                // Motion mode + one-click sync buttons
-                HStack(spacing: 8) {
-                    Menu {
-                        Button("In Place (Exact Lock)") { config.motionMode = .inPlace }
-                        Divider()
-                        Button("Drift Forward (+1 slot)") { config.motionMode = .drifting(stepOffset: 1) }
-                        Button("Drift Reverse (-1 slot)") { config.motionMode = .drifting(stepOffset: -1) }
-                        Button("Drift Fast Forward (+2)") { config.motionMode = .drifting(stepOffset: 2) }
-                        Button("Drift Fast Reverse (-2)") { config.motionMode = .drifting(stepOffset: -2) }
-                    } label: {
-                        Label(config.motionMode.label, systemImage: "arrow.trianglehead.2.clockwise")
-                            .font(Theme.label)
-                    }
-                    .controlSize(.small)
-
-                    Spacer()
-
-                    Button {
-                        config.syncRPMToFrames()
-                    } label: {
-                        Label("Sync RPM", systemImage: "lock.fill")
-                    }
-                    .controlSize(.small)
-                    .buttonStyle(.bordered)
-                    .help("Set exact RPM so N × RPM / 60 matches target FPS")
-
-                    Button {
-                        config.syncFramesToRPM()
-                    } label: {
-                        Label("Sync Frames", systemImage: "square.grid.3x3")
-                    }
-                    .controlSize(.small)
-                    .buttonStyle(.bordered)
-                    .help("Set optimal frame count N for the current RPM and target FPS")
-                }
-
-                Divider().overlay(Theme.line)
-
-                Readout(label: "Spin Direction", value: config.spinDirection.label)
-                Readout(label: "Sync Strobe Rate", value: String(format: "%.2f Hz (%.2f rev/s)", config.syncStrobeHz, config.rotationsPerSecond))
-                Readout(
-                    label: "Angular Drift / Step",
-                    value: String(format: "%+.2f°", config.angularDriftDegPerStep),
-                    color: abs(config.angularDriftDegPerStep) < 0.05 ? Theme.ok : Theme.warn
-                )
-                Readout(label: "Max Shutter (No Blur)", value: "≤ \(config.formattedShutterSpeed)", color: Theme.accent)
-                Readout(
-                    label: "Outer Rim Speed",
-                    value: String(format: "%.2f m/s @ r %.0f mm", config.rimTangentialSpeedMetersPerSecond, config.stock.printableOuterRadiusMm)
-                )
-
-                if !warnings.isEmpty {
-                    VStack(alignment: .leading, spacing: 5) {
-                        ForEach(warnings) { warning in
-                            HStack(alignment: .top, spacing: 6) {
-                                Image(systemName: warning.severity == .caution ? "exclamationmark.triangle.fill" : "info.circle.fill")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(warning.severity == .caution ? Theme.warn : Theme.accent)
-                                Text(warning.message)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(Theme.textDim)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .padding(7)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background((warning.severity == .caution ? Theme.warn : Theme.accent).opacity(0.10),
-                                        in: RoundedRectangle(cornerRadius: 6))
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: Card 3 — Disc Geometry & Print Setup
-
-    private var geometryAndPrintCard: some View {
-        Card("Disc Geometry & 1:1 Print") {
-            VStack(alignment: .leading, spacing: 10) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Disc Stock").font(Theme.subsectionHeader).foregroundStyle(.secondary)
-                    Picker("Disc Stock", selection: $stockKind) {
-                        ForEach(StockPickerKind.allCases) { kind in
-                            Text(kind.label).tag(kind)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .onChange(of: stockKind) { _, newKind in
-                        applyStockKind(newKind)
-                    }
-                    Text(config.stock.subtitle)
-                        .font(Theme.monoSmall)
-                        .foregroundStyle(Theme.textDim)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                if stockKind == .custom {
-                    VStack(spacing: 6) {
-                        InstrumentSlider(
-                            label: "Inner Diameter",
-                            value: $customInnerMm,
-                            range: 15...100,
-                            step: 0.5,
-                            format: { String(format: "%.1f mm", $0) }
-                        )
-                        InstrumentSlider(
-                            label: "Outer Diameter",
-                            value: $customOuterMm,
-                            range: 40...119,
-                            step: 0.5,
-                            format: { String(format: "%.1f mm", $0) }
-                        )
-                    }
-                    .onChange(of: customInnerMm) { _, _ in applyStockKind(.custom) }
-                    .onChange(of: customOuterMm) { _, _ in applyStockKind(.custom) }
-                }
-
-                Divider()
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Ring Layout").font(Theme.subsectionHeader).foregroundStyle(.secondary)
-                    Toggle("Outer Technics Strobe Calibration Rim (\(config.clampedFrameCount) ticks)", isOn: $config.includeOuterStrobeRim)
-                        .font(Theme.label)
-                    Toggle("Middle Counter-Rotating Track", isOn: $config.includeMiddleRing)
-                        .font(Theme.label)
-                    Toggle("Inner Hub Title & Sync Specs Badge", isOn: $config.includeHubBadge)
-                        .font(Theme.label)
-                }
-                .toggleStyle(.switch)
-                .controlSize(.small)
-
-                Divider()
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("1:1 Print Sheet").font(Theme.subsectionHeader).foregroundStyle(.secondary)
-                    HStack(spacing: 8) {
-                        Picker("Paper", selection: $config.paperSize) {
-                            ForEach(ZoetropePaperSize.allCases) { size in
-                                Text(size.label).tag(size)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-
-                        Picker("Layout", selection: $config.sheetLayout) {
-                            ForEach(ZoetropeSheetLayout.allCases) { layout in
-                                Text(layout.label).tag(layout)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                    }
-
-                    Toggle("Cut Guides (118 mm / inner ring / 15 mm hole + crosshair)", isOn: $config.includeCutGuides)
-                        .font(Theme.label)
-                    Toggle("1.0 mm Ink Bleed (\(String(format: "%.0f–%.0f mm", config.stock.inkInnerDiameterMm(includeBleed: true), config.stock.inkOuterDiameterMm(includeBleed: true))))",
-                           isOn: $config.includeBleed)
-                        .font(Theme.label)
-                    Toggle("50.0 mm Physical Calibration Ruler", isOn: $config.includeCalibrationRuler)
-                        .font(Theme.label)
-                    Toggle("Technical Sync Caption", isOn: $config.includeTechnicalCaption)
-                        .font(Theme.label)
-                }
-                .toggleStyle(.switch)
-                .controlSize(.small)
-            }
-        }
-    }
-
     // MARK: Footer Actions
 
     private var footerBar: some View {
@@ -841,12 +771,12 @@ struct ZoetropeDecalSheetView: View {
                         .lineLimit(1)
                 }
             } else {
-                Text("1:1 Scale · 72 pt / 25.4 mm PDF · \(ZoetropeUnits.directDiscPixelSize)×\(ZoetropeUnits.directDiscPixelSize) px (600 DPI) PNG")
-                    .font(Theme.monoSmall)
-                    .foregroundStyle(Theme.textFaint)
+                Text("1:1 Scale PDF · 600 DPI PNG")
+                    .font(Theme.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
             }
 
-            Spacer()
+            Spacer(minLength: 8)
 
             Button("Done") { dismiss() }
                 .keyboardShortcut(.cancelAction)
@@ -854,7 +784,7 @@ struct ZoetropeDecalSheetView: View {
             Button {
                 exportDirectDiscPNG()
             } label: {
-                Label("Export 600 DPI PNG…", systemImage: "photo")
+                Label("Export PNG…", systemImage: "photo")
             }
             .disabled(isExporting)
             .help("Export 2835×2835 px (600 DPI) transparent direct-to-disc PNG for Canon/Epson CD/BD trays")
@@ -862,7 +792,7 @@ struct ZoetropeDecalSheetView: View {
             Button {
                 exportPDF()
             } label: {
-                Label("Export 1:1 PDF…", systemImage: "doc.richtext")
+                Label("Export PDF…", systemImage: "doc.richtext")
             }
             .disabled(isExporting)
             .help("Export exact 1:1 physical-scale vector PDF with cut guides & 50 mm verification ruler")
@@ -878,8 +808,8 @@ struct ZoetropeDecalSheetView: View {
             .keyboardShortcut(.defaultAction)
             .help("Open macOS Print dialog locked to 100% physical scale")
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
     }
 
     // MARK: Actions & Async Rendering
