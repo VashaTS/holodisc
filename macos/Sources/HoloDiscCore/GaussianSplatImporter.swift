@@ -29,6 +29,55 @@ public struct GaussianSplatPoint: Sendable, Equatable {
     }
 }
 
+/// Normalized axis-aligned + radial crop volume in `[-1, 1]^3` space (applied after Euler
+/// straightening so Floor/Top/Left/Right/Front/Back always align with the upright subject).
+public struct SplatCropBox: Sendable, Equatable, Codable {
+    public var minX: Float
+    public var maxX: Float
+    public var minY: Float
+    public var maxY: Float
+    public var minZ: Float
+    public var maxZ: Float
+    /// Spherical isolation radius around the centered subject (`>= 1.75` disables radial trim).
+    public var radialRadius: Float
+
+    public init(
+        minX: Float = -1,
+        maxX: Float = 1,
+        minY: Float = -1,
+        maxY: Float = 1,
+        minZ: Float = -1,
+        maxZ: Float = 1,
+        radialRadius: Float = 1.8
+    ) {
+        self.minX = min(minX, maxX - 0.04)
+        self.maxX = max(maxX, minX + 0.04)
+        self.minY = min(minY, maxY - 0.04)
+        self.maxY = max(maxY, minY + 0.04)
+        self.minZ = min(minZ, maxZ - 0.04)
+        self.maxZ = max(maxZ, minZ + 0.04)
+        self.radialRadius = max(0.15, radialRadius)
+    }
+
+    public var isFull: Bool {
+        minX <= -0.999 && maxX >= 0.999 &&
+        minY <= -0.999 && maxY >= 0.999 &&
+        minZ <= -0.999 && maxZ >= 0.999 &&
+        radialRadius >= 1.74
+    }
+
+    @inline(__always)
+    public func contains(_ p: SIMD3<Float>) -> Bool {
+        guard p.x >= minX && p.x <= maxX &&
+              p.y >= minY && p.y <= maxY &&
+              p.z >= minZ && p.z <= maxZ else { return false }
+        if radialRadius < 1.74 {
+            return simd_length_squared(p) <= radialRadius * radialRadius
+        }
+        return true
+    }
+}
+
 /// Options controlling how a 3D Gaussian Splat cloud is converted into a printable hologram `TriangleMesh`.
 public struct GaussianSplatImportOptions: Sendable, Equatable {
     /// Maximum number of prominent splats converted into oriented quad cards (`2 * maxSplats` triangles).
@@ -39,17 +88,31 @@ public struct GaussianSplatImportOptions: Sendable, Equatable {
     public var outlierTrimFraction: Float
     /// Visual radius multiplier applied to each splat's major axes.
     public var splatSizeMultiplier: Float
+    /// Interactive orientation applied before cropping so trim planes match the upright subject.
+    public var yawDeg: Double
+    public var pitchDeg: Double
+    public var rollDeg: Double
+    /// Normalized crop volume applied after rotation.
+    public var crop: SplatCropBox
 
     public init(
         maxSplats: Int = 12_000,
         minOpacity: Float = 0.18,
         outlierTrimFraction: Float = 0.025,
-        splatSizeMultiplier: Float = 1.45
+        splatSizeMultiplier: Float = 1.45,
+        yawDeg: Double = 0,
+        pitchDeg: Double = 0,
+        rollDeg: Double = 0,
+        crop: SplatCropBox = SplatCropBox()
     ) {
         self.maxSplats = max(64, maxSplats)
         self.minOpacity = min(0.95, max(0.01, minOpacity))
         self.outlierTrimFraction = min(0.15, max(0.0, outlierTrimFraction))
         self.splatSizeMultiplier = max(0.25, splatSizeMultiplier)
+        self.yawDeg = yawDeg
+        self.pitchDeg = pitchDeg
+        self.rollDeg = rollDeg
+        self.crop = crop
     }
 }
 
@@ -81,7 +144,9 @@ public enum GaussianSplatImporter {
     private static let maxFileBytes = 512 * 1024 * 1024
     private static let maxVertexCount = 20_000_000
 
-    public static func load(_ url: URL, options: GaussianSplatImportOptions = GaussianSplatImportOptions()) throws -> TriangleMesh {
+    /// Parses a `.ply` or `.splat` file once into raw `GaussianSplatPoint` records so interactive
+    /// prep tools (rotation, bounding-box/radial crop, opacity trim) update instantaneously without re-reading disk.
+    public static func loadSplats(_ url: URL, minOpacity: Float = 0.05) throws -> [GaussianSplatPoint] {
         if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
            let size = attrs[.size] as? Int, size > maxFileBytes {
             throw ModelImportError.parse("Splat file exceeds the 512 MB import limit.")
@@ -90,14 +155,46 @@ public enum GaussianSplatImporter {
         let ext = url.pathExtension.lowercased()
         let splats: [GaussianSplatPoint]
         if ext == "splat" {
-            splats = try parseSplatBinary(data, minOpacity: options.minOpacity)
+            splats = try parseSplatBinary(data, minOpacity: minOpacity)
         } else {
-            splats = try parsePLY(data, minOpacity: options.minOpacity)
+            splats = try parsePLY(data, minOpacity: minOpacity)
         }
         guard !splats.isEmpty else {
             throw ModelImportError.noGeometry(url.lastPathComponent)
         }
+        return splats
+    }
+
+    public static func load(_ url: URL, options: GaussianSplatImportOptions = GaussianSplatImportOptions()) throws -> TriangleMesh {
+        let splats = try loadSplats(url, minOpacity: options.minOpacity)
         return try buildHologramMesh(from: splats, options: options, sourceName: url.lastPathComponent)
+    }
+
+    /// Intrinsic Z (roll) * X (pitch) * Y (yaw) 3x3 rotation matching `MultiviewProjector` layer orientation.
+    public static func eulerRotationMatrix(yawDeg: Double, pitchDeg: Double, rollDeg: Double) -> simd_float3x3 {
+        let yr = Float(yawDeg * .pi / 180.0)
+        let pr = Float(pitchDeg * .pi / 180.0)
+        let rr = Float(rollDeg * .pi / 180.0)
+        let cy = cos(yr), sy = sin(yr)
+        let cp = cos(pr), sp = sin(pr)
+        let cr = cos(rr), sr = sin(rr)
+
+        let rotY = simd_float3x3(columns: (
+            SIMD3(cy, 0, -sy),
+            SIMD3(0, 1, 0),
+            SIMD3(sy, 0, cy)
+        ))
+        let rotX = simd_float3x3(columns: (
+            SIMD3(1, 0, 0),
+            SIMD3(0, cp, sp),
+            SIMD3(0, -sp, cp)
+        ))
+        let rotZ = simd_float3x3(columns: (
+            SIMD3(cr, sr, 0),
+            SIMD3(-sr, cr, 0),
+            SIMD3(0, 0, 1)
+        ))
+        return rotZ * rotX * rotY
     }
 
     // MARK: - Compact `.splat` Parser (32 bytes per record)
@@ -440,31 +537,59 @@ public enum GaussianSplatImporter {
         options: GaussianSplatImportOptions = GaussianSplatImportOptions(),
         sourceName: String = "Gaussian Splat"
     ) throws -> TriangleMesh {
-        guard !rawSplats.isEmpty else { throw ModelImportError.noGeometry(sourceName) }
+        let opacityFiltered = rawSplats.filter { $0.opacity >= options.minOpacity }
+        let baseSplats = opacityFiltered.isEmpty ? rawSplats : opacityFiltered
+        guard !baseSplats.isEmpty else { throw ModelImportError.noGeometry(sourceName) }
 
         // 1. Robust percentile bounding box rejects far sky/floater splats that would crush the subject.
-        let xs = rawSplats.map(\.position.x).sorted()
-        let ys = rawSplats.map(\.position.y).sorted()
-        let zs = rawSplats.map(\.position.z).sorted()
-        let loIdx = Int(Float(rawSplats.count - 1) * options.outlierTrimFraction)
-        let hiIdx = max(loIdx, Int(Float(rawSplats.count - 1) * (1.0 - options.outlierTrimFraction)))
+        let xs = baseSplats.map(\.position.x).sorted()
+        let ys = baseSplats.map(\.position.y).sorted()
+        let zs = baseSplats.map(\.position.z).sorted()
+        let loIdx = Int(Float(baseSplats.count - 1) * options.outlierTrimFraction)
+        let hiIdx = max(loIdx, Int(Float(baseSplats.count - 1) * (1.0 - options.outlierTrimFraction)))
 
         let minB = SIMD3<Float>(xs[loIdx], ys[loIdx], zs[loIdx])
         let maxB = SIMD3<Float>(xs[hiIdx], ys[hiIdx], zs[hiIdx])
         let center = (minB + maxB) * 0.5
         let extent = maxB - minB
         let maxExtent = max(1e-4, max(extent.x, max(extent.y, extent.z)))
+        let halfExtent = maxExtent * 0.5
+        let invHalf = 1.0 / halfExtent
         let pad = maxExtent * 0.08
         let clipMin = minB - SIMD3(repeating: pad)
         let clipMax = maxB + SIMD3(repeating: pad)
 
-        let inliers = rawSplats.filter { s in
+        let hasRotation = abs(options.yawDeg) > 1e-4 || abs(options.pitchDeg) > 1e-4 || abs(options.rollDeg) > 1e-4
+        let rotMat = hasRotation
+            ? eulerRotationMatrix(yawDeg: options.yawDeg, pitchDeg: options.pitchDeg, rollDeg: options.rollDeg)
+            : matrix_identity_float3x3
+        let rotQuat = simd_quatf(rotMat)
+        let applyCrop = !options.crop.isFull
+
+        var working: [GaussianSplatPoint] = []
+        working.reserveCapacity(baseSplats.count)
+        for s in baseSplats {
             let p = s.position
-            return p.x >= clipMin.x && p.x <= clipMax.x
+            guard p.x >= clipMin.x && p.x <= clipMax.x
                 && p.y >= clipMin.y && p.y <= clipMax.y
-                && p.z >= clipMin.z && p.z <= clipMax.z
+                && p.z >= clipMin.z && p.z <= clipMax.z else { continue }
+            var centered = p - center
+            if hasRotation { centered = rotMat * centered }
+            if applyCrop {
+                let normP = centered * invHalf
+                guard options.crop.contains(normP) else { continue }
+            }
+            var adjusted = s
+            adjusted.position = centered
+            if hasRotation {
+                adjusted.rotation = rotQuat * s.rotation
+                if let n = s.normal { adjusted.normal = rotMat * n }
+            }
+            working.append(adjusted)
         }
-        let working = inliers.isEmpty ? rawSplats : inliers
+        guard !working.isEmpty else {
+            throw ModelImportError.parse("Crop removed all splats in \(sourceName). Expand the crop box and try again.")
+        }
 
         // 2. Importance-rank splats by optical visibility (opacity × size × luminance) and cap count cleanly.
         let maxRadiusClamp = maxExtent * 0.045
@@ -514,8 +639,7 @@ public enum GaussianSplatImporter {
                 let crossN = simd_cross(uAxis, vAxis)
                 let len = simd_length(crossN)
                 geomN = len > 1e-5 ? (crossN / len) : SIMD3<Float>(0, 0, 1)
-                let outward = s.position - center
-                if simd_dot(geomN, outward) < 0 { geomN = -geomN }
+                if simd_dot(geomN, s.position) < 0 { geomN = -geomN }
             }
             if geomN.z < 0 { geomN = -geomN }
 

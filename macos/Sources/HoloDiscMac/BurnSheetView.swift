@@ -63,6 +63,7 @@ struct BurnSheetView: View {
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
+            .helpHoverContainer()
 
             Divider()
 
@@ -240,6 +241,7 @@ struct BurnSheetView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .studioGroupSurface(cornerRadius: 10)
+        .helpHoverContainer()
     }
 
     @ViewBuilder

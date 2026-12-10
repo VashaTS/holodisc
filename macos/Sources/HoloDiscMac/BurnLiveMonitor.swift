@@ -3,11 +3,11 @@ import HoloDiscCore
 import Observation
 import SwiftUI
 @preconcurrency import UserNotifications
-#if canImport(ActivityKit) && compiler(>=6.4.4)
+#if canImport(ActivityKit) && compiler(>=6.4.2)
 @preconcurrency import ActivityKit
 #endif
 
-#if canImport(ActivityKit) && compiler(>=6.4.4)
+#if canImport(ActivityKit) && compiler(>=6.4.2)
 @available(macOS 27.3, *)
 private actor BurnActivityKitSession {
     private var activeActivityID: String?
@@ -289,7 +289,7 @@ final class BurnLiveActivityController {
 
     // MARK: - Native macOS 27.3+ ActivityKit
 
-    #if canImport(ActivityKit) && compiler(>=6.4.4)
+    #if canImport(ActivityKit) && compiler(>=6.4.2)
     @available(macOS 27.3, *)
     private func getActivitySession() -> BurnActivityKitSession {
         if let existing = activityKitActor as? BurnActivityKitSession { return existing }
@@ -300,7 +300,7 @@ final class BurnLiveActivityController {
     #endif
 
     private func startActivityKitIfAvailable(with snapshot: BurnLiveSnapshot) {
-        #if canImport(ActivityKit) && compiler(>=6.4.4)
+        #if canImport(ActivityKit) && compiler(>=6.4.2)
         if #available(macOS 27.3, *) {
             let session = getActivitySession()
             Task { @MainActor [weak self] in
@@ -312,7 +312,7 @@ final class BurnLiveActivityController {
     }
 
     private func updateActivityKitIfAvailable(with snapshot: BurnLiveSnapshot) {
-        #if canImport(ActivityKit) && compiler(>=6.4.4)
+        #if canImport(ActivityKit) && compiler(>=6.4.2)
         if #available(macOS 27.3, *), let session = activityKitActor as? BurnActivityKitSession {
             Task {
                 await session.update(with: snapshot)
@@ -322,7 +322,7 @@ final class BurnLiveActivityController {
     }
 
     private func endActivityKitIfAvailable(with snapshot: BurnLiveSnapshot) {
-        #if canImport(ActivityKit) && compiler(>=6.4.4)
+        #if canImport(ActivityKit) && compiler(>=6.4.2)
         if #available(macOS 27.3, *), let session = activityKitActor as? BurnActivityKitSession {
             isActivityKitActive = false
             Task {

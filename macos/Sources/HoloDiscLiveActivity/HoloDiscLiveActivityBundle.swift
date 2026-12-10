@@ -2,14 +2,14 @@ import Foundation
 import HoloDiscCore
 import SwiftUI
 import WidgetKit
-#if canImport(ActivityKit) && compiler(>=6.4.4)
+#if canImport(ActivityKit) && compiler(>=6.4.2)
 import ActivityKit
 #endif
 
 @main
 struct HoloDiscLiveActivityBundle: WidgetBundle {
     var body: some Widget {
-        #if canImport(ActivityKit) && compiler(>=6.4.4)
+        #if canImport(ActivityKit) && compiler(>=6.4.2)
         if #available(macOS 27.3, *) {
             BurnLiveActivityWidget()
         }
@@ -17,7 +17,7 @@ struct HoloDiscLiveActivityBundle: WidgetBundle {
     }
 }
 
-#if canImport(ActivityKit) && compiler(>=6.4.4)
+#if canImport(ActivityKit) && compiler(>=6.4.2)
 @available(macOS 27.3, *)
 struct BurnLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {

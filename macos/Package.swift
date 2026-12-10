@@ -9,6 +9,9 @@ let package = Package(
         .executable(name: "HoloDiscLiveActivity", targets: ["HoloDiscLiveActivity"]),
         .library(name: "HoloDiscCore", targets: ["HoloDiscCore"]),
     ],
+    dependencies: [
+        .package(path: "../../../packages/feedback-swift"),
+    ],
     targets: [
         .target(
             name: "CSCSIBurner",
@@ -37,7 +40,11 @@ let package = Package(
         ),
         .executableTarget(
             name: "HoloDiscMac",
-            dependencies: ["HoloDiscCore"],
+            dependencies: [
+                "HoloDiscCore",
+                .product(name: "CosmoFeedbackCore", package: "feedback-swift"),
+                .product(name: "CosmoFeedbackUI", package: "feedback-swift"),
+            ],
             resources: [
                 .copy("Resources/AppIcons"),
             ],
@@ -59,7 +66,11 @@ let package = Package(
         ),
         .testTarget(
             name: "HoloDiscTests",
-            dependencies: ["HoloDiscCore", "CHoloDiscFast"]
+            dependencies: [
+                "HoloDiscCore",
+                "CHoloDiscFast",
+                .product(name: "CosmoFeedbackCore", package: "feedback-swift"),
+            ]
         ),
     ],
     swiftLanguageModes: [.v6]

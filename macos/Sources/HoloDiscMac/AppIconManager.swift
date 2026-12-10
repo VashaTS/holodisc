@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import Observation
 import SwiftUI
 
@@ -53,7 +54,9 @@ final class AppIconManager {
 
     private(set) var selected: HoloDiscAppIcon
     private var thumbnailCache: [HoloDiscAppIcon: NSImage] = [:]
+    private var previewCache: [String: NSImage] = [:]
     private var dockIconCache: [HoloDiscAppIcon: NSImage] = [:]
+    private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
     private init() {
         if let raw = UserDefaults.standard.string(forKey: Self.defaultsKey),
@@ -93,9 +96,36 @@ final class AppIconManager {
         return loaded
     }
 
-    /// Apple macOS HIG-compliant Dock icon: 824×824 continuous squircle centered with 100 px
-    /// padding on a 1024×1024 transparent canvas and subtle system drop shadow, matching
-    /// Icon Composer / Safari / Finder scale and corner curvature pixel-for-pixel.
+    /// Lanczos pre-filtered preview bitmap sized cleanly for 2x Retina display at `pointSize`,
+    /// eliminating thin-ring moiré aliasing when scaling 1024px disc artwork down to 56–76 pt UI tiles.
+    func previewImage(for icon: HoloDiscAppIcon, pointSize: CGFloat) -> NSImage? {
+        let px = max(32, Int((pointSize * 2.0).rounded()))
+        let key = "\(icon.rawValue)-\(px)"
+        if let cached = previewCache[key] { return cached }
+        guard let source = image(for: icon),
+              let cg = source.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let down = Self.lanczosResize(cg, toPixels: px) else {
+            return image(for: icon)
+        }
+        let img = NSImage(cgImage: down, size: NSSize(width: pointSize, height: pointSize))
+        previewCache[key] = img
+        return img
+    }
+
+    private static func lanczosResize(_ cg: CGImage, toPixels px: Int) -> CGImage? {
+        guard cg.width > 0 else { return nil }
+        let ci = CIImage(cgImage: cg)
+        let scale = Double(px) / Double(cg.width)
+        let scaled = ci.applyingFilter("CILanczosScaleTransform", parameters: [
+            kCIInputScaleKey: scale,
+            kCIInputAspectRatioKey: 1.0,
+        ])
+        return ciContext.createCGImage(scaled, from: CGRect(x: 0, y: 0, width: px, height: px))
+    }
+
+    /// Apple macOS HIG-compliant Dock icon: multi-resolution (1024/512/256/128/64 px) Lanczos
+    /// pre-filtered reps of the 824×824 continuous squircle centered with 100 px padding on a
+    /// 1024×1024 transparent canvas so Dock rendering stays razor-smooth at every size.
     func dockIconImage(for icon: HoloDiscAppIcon) -> NSImage? {
         if let cached = dockIconCache[icon] { return cached }
         guard let source = image(for: icon) else { return nil }
@@ -106,7 +136,7 @@ final class AppIconManager {
             .path(in: squircleRect)
             .cgPath
 
-        let rendered = NSImage(size: canvasSize, flipped: false) { _ in
+        let master = NSImage(size: canvasSize, flipped: false) { _ in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
 
             // Cast drop shadow directly from the clipped full-bleed squircle via a transparency
@@ -139,9 +169,21 @@ final class AppIconManager {
             ctx.restoreGState()
             return true
         }
-        rendered.size = NSSize(width: 512, height: 512)
-        dockIconCache[icon] = rendered
-        return rendered
+
+        let multiRep = NSImage(size: NSSize(width: 512, height: 512))
+        if let masterCG = master.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            for px in [1024, 512, 256, 128, 64] {
+                if let resized = (px == 1024 ? masterCG : Self.lanczosResize(masterCG, toPixels: px)) {
+                    let rep = NSBitmapImageRep(cgImage: resized)
+                    rep.size = NSSize(width: CGFloat(px) / 2.0, height: CGFloat(px) / 2.0)
+                    multiRep.addRepresentation(rep)
+                }
+            }
+        }
+        let result = multiRep.representations.isEmpty ? master : multiRep
+        result.size = NSSize(width: 512, height: 512)
+        dockIconCache[icon] = result
+        return result
     }
 }
 
@@ -248,7 +290,7 @@ struct AppIconPickerSection: View {
                 ForEach(HoloDiscAppIcon.allCases) { icon in
                     AppIconOptionTile(
                         icon: icon,
-                        image: manager.image(for: icon),
+                        image: manager.previewImage(for: icon, pointSize: 68),
                         isSelected: manager.selected == icon
                     ) {
                         manager.select(icon)
@@ -258,28 +300,16 @@ struct AppIconPickerSection: View {
             .padding(.vertical, 4)
         }
 
-        Section {
+        Section("Interaction") {
             Toggle("Trackpad Haptic Feedback", isOn: $haptics.isEnabled)
                 .onChange(of: haptics.isEnabled) { _, enabled in
                     if enabled { haptics.detent() }
                 }
-        } header: {
-            Text("Interaction")
-        } footer: {
-            Text("Subtle Force Touch feedback when snapping to guides, switching modes, or completing a burn.")
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .multilineTextAlignment(.leading)
         }
 
-        Section {
+        Section("Burn Status & Notifications") {
             Toggle("Live Burn Activity", isOn: $burnMonitor.liveActivityEnabled)
             Toggle("Burn Completion Notifications", isOn: $burnMonitor.notificationsEnabled)
-        } header: {
-            Text("Burn Status & Notifications")
-        } footer: {
-            Text("Shows live burn duration, remaining ETA, and progress in macOS Live Activities, the menu bar, and the Dock, and sends a native macOS notification when a burn finishes or fails.")
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .multilineTextAlignment(.leading)
         }
     }
 }
@@ -296,13 +326,17 @@ private struct AppIconOptionTile: View {
             VStack(spacing: 6) {
                 ZStack(alignment: .bottomTrailing) {
                     if let image {
+                        let squircle = RoundedRectangle(cornerRadius: 15.3, style: .continuous)
                         Image(nsImage: image)
                             .resizable()
                             .interpolation(.high)
                             .aspectRatio(contentMode: .fit)
                             .frame(width: 68, height: 68)
+                            .clipShape(squircle)
+                            .overlay(squircle.strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75))
+                            .shadow(color: .black.opacity(0.26), radius: 5, y: 2)
                     } else {
-                        RoundedRectangle(cornerRadius: 15, style: .continuous)
+                        RoundedRectangle(cornerRadius: 15.3, style: .continuous)
                             .fill(Theme.surfaceElevated)
                             .frame(width: 68, height: 68)
                     }

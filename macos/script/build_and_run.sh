@@ -137,6 +137,7 @@ with open(sys.argv[1], "wb") as f:
         "NSSupportsAutomaticGraphicsSwitching": True,
         "NSSupportsLiveActivities": True,
         "NSSupportsLiveActivitiesFrequentUpdates": True,
+        "NSMicrophoneUsageDescription": "HoloDisc uses the microphone only when you record an optional voice memo in Send Feedback.",
         "CFBundleDocumentTypes": [
             # HoloDisc owns its project packages; models and artwork are only imported.
             {"CFBundleTypeName": "HoloDisc Project", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Owner",

@@ -132,6 +132,61 @@ public struct TriangleMesh: Sendable, Hashable {
         return out
     }
 
+    /// Rotates a normalized mesh by Euler angles (Yaw / Pitch / Roll), discards triangles whose
+    /// centroid lies outside `crop`, compacts vertices, and re-normalizes into `[-1, 1]^3`.
+    public func cropped(
+        yawDeg: Double = 0,
+        pitchDeg: Double = 0,
+        rollDeg: Double = 0,
+        crop: SplatCropBox
+    ) -> TriangleMesh {
+        guard !positions.isEmpty, !indices.isEmpty else { return self }
+        let base = normalized()
+        let hasRot = abs(yawDeg) > 1e-4 || abs(pitchDeg) > 1e-4 || abs(rollDeg) > 1e-4
+        let rot = hasRot
+            ? GaussianSplatImporter.eulerRotationMatrix(yawDeg: yawDeg, pitchDeg: pitchDeg, rollDeg: rollDeg)
+            : matrix_identity_float3x3
+        let rotPos = hasRot ? base.positions.map { rot * $0 } : base.positions
+        let hasNorms = base.normals.count == base.positions.count
+        let rotNorms = hasNorms ? (hasRot ? base.normals.map { simd_normalize(rot * $0) } : base.normals) : []
+
+        if crop.isFull {
+            return TriangleMesh(positions: rotPos, normals: rotNorms, indices: base.indices).normalized()
+        }
+
+        var remap = [Int32](repeating: -1, count: rotPos.count)
+        var newPos: [SIMD3<Float>] = []
+        var newNorms: [SIMD3<Float>] = []
+        var newIdx: [UInt32] = []
+        newPos.reserveCapacity(rotPos.count)
+        if hasNorms { newNorms.reserveCapacity(rotPos.count) }
+        newIdx.reserveCapacity(base.indices.count)
+
+        func emitVertex(_ oldIdx: Int) -> UInt32 {
+            let mapped = remap[oldIdx]
+            if mapped >= 0 { return UInt32(mapped) }
+            let next = Int32(newPos.count)
+            remap[oldIdx] = next
+            newPos.append(rotPos[oldIdx])
+            if hasNorms { newNorms.append(rotNorms[oldIdx]) }
+            return UInt32(next)
+        }
+
+        var t = 0
+        while t + 2 < base.indices.count {
+            let ia = Int(base.indices[t]), ib = Int(base.indices[t + 1]), ic = Int(base.indices[t + 2])
+            let centroid = (rotPos[ia] + rotPos[ib] + rotPos[ic]) * (1.0 / 3.0)
+            if crop.contains(centroid) {
+                newIdx.append(emitVertex(ia))
+                newIdx.append(emitVertex(ib))
+                newIdx.append(emitVertex(ic))
+            }
+            t += 3
+        }
+        guard !newIdx.isEmpty else { return .empty }
+        return TriangleMesh(positions: newPos, normals: newNorms, indices: newIdx).normalized()
+    }
+
     public mutating func append(_ other: TriangleMesh) {
         guard !other.positions.isEmpty else { return }
         let base = UInt32(positions.count)

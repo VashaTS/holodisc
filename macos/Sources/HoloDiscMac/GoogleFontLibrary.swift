@@ -435,10 +435,10 @@ struct FontPickerPopoverButton: View {
                 }
             }
             .padding(.horizontal, 8)
-            .frame(maxWidth: .infinity, minHeight: 22, maxHeight: 22)
-            .background(Theme.surfaceElevated, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .frame(maxWidth: .infinity, minHeight: 24, maxHeight: 24)
+            .background(Theme.surfaceElevated, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .strokeBorder(Theme.hairline, lineWidth: 0.75)
             )
             .contentShape(Rectangle())

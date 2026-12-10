@@ -18,7 +18,7 @@ struct LaserBurnMetalView: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> MTKView {
-        let view = MTKView(frame: .zero, device: MTLCreateSystemDefaultDevice())
+        let view = LaserOrbitMTKView(frame: .zero, device: MTLCreateSystemDefaultDevice())
         view.colorPixelFormat = .bgra8Unorm
         view.clearColor = MTLClearColor(red: 0.032, green: 0.036, blue: 0.056, alpha: 1.0)
         view.preferredFramesPerSecond = 60
@@ -28,6 +28,12 @@ struct LaserBurnMetalView: NSViewRepresentable {
         view.setAccessibilityLabel("Real-time 405 nm Blu-ray laser burn visualizer")
         if let device = view.device {
             context.coordinator.setup(device: device, pixelFormat: view.colorPixelFormat)
+        }
+        view.onOrbitDelta = { [weak coord = context.coordinator] dYaw, dPitch in
+            coord?.orbitBy(dYaw: dYaw, dPitch: dPitch)
+        }
+        view.onResetCamera = { [weak coord = context.coordinator] in
+            coord?.resetCamera()
         }
         view.delegate = context.coordinator
         sync(coordinator: context.coordinator)
@@ -65,8 +71,57 @@ struct LaserBurnMetalView: NSViewRepresentable {
         var headAngleRad: Float
         var stageCode: Int32      // 0 = preparing/calibrating, 1 = writing, 2 = finalizing, 3 = completed, 4 = stopped
         var reduceMotion: Int32
-        var _pad0: Float = 0
-        var _pad1: Float = 0
+        var cameraYaw: Float      // azimuth orbit around +Z (radians)
+        var cameraPitch: Float    // tilt away from top-down +Z, strictly clamped [0, 68°] (no underside)
+    }
+
+    /// Interactive MTKView subclass supporting canvas-like drag/scroll orbit (clamped above the disc plane)
+    /// and double-click to reset back to overhead view.
+    private final class LaserOrbitMTKView: MTKView {
+        var onOrbitDelta: ((Float, Float) -> Void)?
+        var onResetCamera: (() -> Void)?
+        private var lastDragPoint: NSPoint?
+
+        override var acceptsFirstResponder: Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            if event.clickCount == 2 {
+                lastDragPoint = nil
+                onResetCamera?()
+                HapticManager.shared.detent()
+                return
+            }
+            lastDragPoint = convert(event.locationInWindow, from: nil)
+            NSCursor.closedHand.push()
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            let pt = convert(event.locationInWindow, from: nil)
+            defer { lastDragPoint = pt }
+            guard let prev = lastDragPoint else { return }
+            let dx = Float(pt.x - prev.x)
+            let dy = Float(pt.y - prev.y)
+            onOrbitDelta?(-dx * 0.0085, -dy * 0.0075)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            if lastDragPoint != nil {
+                lastDragPoint = nil
+                NSCursor.pop()
+            }
+        }
+
+        override func scrollWheel(with event: NSEvent) {
+            let dx = Float(event.scrollingDeltaX)
+            let dy = Float(event.scrollingDeltaY)
+            guard abs(dx) > 0.01 || abs(dy) > 0.01 else { return }
+            let scale: Float = event.hasPreciseScrollingDeltas ? 0.0055 : 0.03
+            onOrbitDelta?(dx * scale, dy * scale)
+        }
+
+        override func resetCursorRects() {
+            addCursorRect(bounds, cursor: .openHand)
+        }
     }
 
     @MainActor
@@ -90,6 +145,22 @@ struct LaserBurnMetalView: NSViewRepresentable {
         private var completionTime: Double = 0
         private var elapsed: Double = 0
         private var lastFrameTime = CACurrentMediaTime()
+        private var targetYaw: Float = 0
+        private var targetPitch: Float = 0
+        private var currentYaw: Float = 0
+        private var currentPitch: Float = 0
+        /// Maximum oblique tilt (68° from overhead) so the camera never crosses the disc plane to show the underside.
+        private static let maxPitchRad: Float = 68.0 * .pi / 180.0
+
+        func orbitBy(dYaw: Float, dPitch: Float) {
+            targetYaw += dYaw
+            targetPitch = min(Self.maxPitchRad, max(0.0, targetPitch + dPitch))
+        }
+
+        func resetCamera() {
+            targetYaw = 0
+            targetPitch = 0
+        }
 
         func setup(device: MTLDevice, pixelFormat: MTLPixelFormat) {
             self.device = device
@@ -265,6 +336,12 @@ struct LaserBurnMetalView: NSViewRepresentable {
                 ? Float(min(1.0, completionTime / 1.4))
                 : 0.0
 
+            // Smooth camera orbit damping (strictly clamped to [0, 68°] above the disc plane)
+            let camBlend = Float(min(1.0, dt * 14.0))
+            currentYaw += (targetYaw - currentYaw) * camBlend
+            currentPitch += (targetPitch - currentPitch) * camBlend
+            currentPitch = min(Self.maxPitchRad, max(0.0, currentPitch))
+
             var uniforms = LaserUniforms(
                 resolution: SIMD2<Float>(Float(view.drawableSize.width), Float(view.drawableSize.height)),
                 time: Float(elapsed),
@@ -278,7 +355,9 @@ struct LaserBurnMetalView: NSViewRepresentable {
                 completionPulse: completionPulse,
                 headAngleRad: -0.52, // Lower-right precision optical sled axis (-30°)
                 stageCode: stageCode,
-                reduceMotion: reduceMotion ? 1 : 0
+                reduceMotion: reduceMotion ? 1 : 0,
+                cameraYaw: currentYaw,
+                cameraPitch: currentPitch
             )
 
             enc.setRenderPipelineState(pipeline)
@@ -316,8 +395,8 @@ struct LaserBurnMetalView: NSViewRepresentable {
             float headAngleRad;
             int stageCode;
             int reduceMotion;
-            float _pad0;
-            float _pad1;
+            float cameraYaw;
+            float cameraPitch;
         };
 
         vertex VertexOut laserBurnVertex(uint vid [[vertex_id]]) {
@@ -357,17 +436,58 @@ struct LaserBurnMetalView: NSViewRepresentable {
         ) {
             float2 res = max(u.resolution, float2(1.0));
             float minDim = min(res.x, res.y);
-            // Map pixel coordinates into mm centered slightly left of center to frame the sled rail cleanly
+            // Perspective 3D orbit camera strictly above the disc plane (pitch in [0, 68°]):
+            // at pitch = 0 matches the exact 138 mm top-down framing; dragging tilts cleanly without ever showing the underside.
             float2 fragPx = in.uv * res;
             float2 centerPx = float2(res.x * 0.485, res.y * 0.50);
-            float mmPerPx = 138.0 / minDim;
-            float2 p = (fragPx - centerPx) * mmPerPx;
+            float2 ndc = (fragPx - centerPx) / (minDim * 0.5);
+            float pitch = clamp(u.cameraPitch, 0.0, 1.1868);
+            float yaw = u.cameraYaw;
+            float camDist = 265.0;
+            float focal = camDist / 69.0; // matches 138 mm across minDim at pitch = 0
+            float sp = sin(pitch), cp = cos(pitch);
+            float sy = sin(yaw), cy = cos(yaw);
+
+            float3 camPos = float3(sp * sy, -sp * cy, cp) * camDist;
+            float3 camForward = normalize(-camPos);
+            float3 camRight = float3(cy, sy, 0.0);
+            float3 camUp = normalize(cross(camRight, camForward));
+            float3 rd = normalize(camForward * focal + camRight * ndc.x + camUp * ndc.y);
+
+            // Deep Obsidian Optical Bench Chamber backdrop (always drawn, even above horizon when tilted)
+            float2 bgNdc = in.uv * 2.0 - 1.0;
+            float3 col = mix(float3(0.020, 0.023, 0.039), float3(0.044, 0.050, 0.084), exp(-dot(bgNdc, bgNdc) * 1.1));
+
+            // Ray-plane intersection with top disc surface (z = 0). Never render below z = 0 (underside forbidden).
+            float tHit = -camPos.z / min(rd.z, -1e-5);
+            if (rd.z >= -1e-4 || tHit <= 0.0 || tHit > 1200.0) {
+                float2 normUV = in.uv * 2.0 - 1.0;
+                float vig = 1.0 - dot(normUV * float2(0.42, 0.48), normUV * float2(0.42, 0.48));
+                col *= clamp(vig, 0.76, 1.0);
+                col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
+                return float4(clamp(col, 0.0, 1.0), 1.0);
+            }
+
+            float2 p = camPos.xy + rd.xy * tHit;
             float r = length(p);
             float theta = atan2(p.y, p.x);
 
-            // 1. Deep Obsidian Optical Bench Chamber Background
+            // 1. Deep Obsidian Optical Bench Chamber radial highlight on the bench plane
             float bgGrad = exp(-dot(p, p) / (86.0 * 86.0));
-            float3 col = mix(float3(0.022, 0.025, 0.042), float3(0.052, 0.058, 0.095), bgGrad);
+            col = mix(col, float3(0.052, 0.058, 0.095), bgGrad * 0.85);
+
+            // Subtle 1.2 mm polycarbonate side-edge rim visible when tilted obliquely
+            if (pitch > 0.03) {
+                float tBottom = (-1.35 - camPos.z) / min(rd.z, -1e-5);
+                float2 pBot = camPos.xy + rd.xy * tBottom;
+                float rBot = length(pBot);
+                float sideMask = smoothstep(60.35, 59.85, rBot) * smoothstep(59.85, 60.35, r);
+                if (sideMask > 0.001) {
+                    float edgeLight = 0.45 + 0.55 * max(0.0, cos(atan2(pBot.y, pBot.x) - yaw - 0.8));
+                    float3 sideCol = float3(0.14, 0.17, 0.28) + float3(0.28, 0.34, 0.52) * edgeLight;
+                    col = mix(col, sideCol, sideMask * 0.92);
+                }
+            }
 
             // Subtle machined calibration ring ticks around the optical chamber
             float chamberRing = exp(-abs(r - 64.5) * 3.8) * 0.14;
@@ -442,8 +562,8 @@ struct LaserBurnMetalView: NSViewRepresentable {
                     float inWrittenSpan = smoothstep(u.innerRadiusMm - 0.18, u.innerRadiusMm + 0.12, r)
                         * smoothstep(u.writtenRadiusMm + 0.14, u.writtenRadiusMm - 0.18, r);
 
-                    // Spectral dispersion driven by physical grating period + view angle + gentle spin
-                    float specPhase = normPeriod * 1.15 + (theta / 6.2831853) * 0.85 + u.spinAngle * 0.16 + r * 0.008;
+                    // Spectral dispersion driven by physical grating period + view angle + camera orbit + gentle spin
+                    float specPhase = normPeriod * 1.15 + (theta / 6.2831853) * 0.85 + u.spinAngle * 0.16 + u.cameraYaw * 0.18 + u.cameraPitch * 0.32 + r * 0.008;
                     float3 diffColor = spectralColor(specPhase);
                     float3 diffAccent = spectralColor(specPhase + 0.19);
 

@@ -197,7 +197,7 @@ struct InstallHoloDiscSheet: View {
                     .frame(width: 96, height: 96)
                     .blur(radius: 16)
 
-                if let icon = AppIconManager.shared.image(for: AppIconManager.shared.selected) {
+                if let icon = AppIconManager.shared.previewImage(for: AppIconManager.shared.selected, pointSize: 76) {
                     Image(nsImage: icon)
                         .resizable()
                         .scaledToFit()

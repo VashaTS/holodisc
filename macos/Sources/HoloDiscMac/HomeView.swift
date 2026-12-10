@@ -195,14 +195,14 @@ struct HomeView: View {
                 Text("Start a new disc, open a .holodisc file, or drop one here.")
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
-                Button {
-                    model.showHome = false
-                } label: {
-                    Text("Continue to Studio")
-                        .font(.system(size: 13, weight: .medium))
-                        .padding(.horizontal, 10)
+                HomeGlassActionButton(
+                    title: "New Disc",
+                    systemImage: "plus",
+                    prominent: true,
+                    reduceTransparency: reduceTransparency
+                ) {
+                    model.newProject()
                 }
-                .buttonStyle(.bordered)
                 .padding(.top, 4)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -352,9 +352,7 @@ struct HomeView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(
-                    isConfirmingRemove
-                        ? Theme.danger.opacity(0.45)
-                        : (isHovered ? Theme.lineStrong : Theme.hairlineSubtle),
+                    isHovered || isConfirmingRemove ? Theme.lineStrong : Theme.hairlineSubtle,
                     lineWidth: 0.75
                 )
         )
@@ -523,9 +521,7 @@ struct HomeView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(
-                    isConfirmingRemove
-                        ? Theme.danger.opacity(0.45)
-                        : (isHovered ? Theme.lineStrong : Theme.hairlineSubtle),
+                    isHovered || isConfirmingRemove ? Theme.lineStrong : Theme.hairlineSubtle,
                     lineWidth: 0.75
                 )
         )

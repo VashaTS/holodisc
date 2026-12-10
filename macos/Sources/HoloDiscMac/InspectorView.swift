@@ -286,6 +286,10 @@ struct DesignInspector: View {
         Divider()
 
         if let spec = textSpec(layer) {
+            let style = Binding<String>(
+                get: { spec.wrappedValue.fontStyle ?? "" },
+                set: { spec.wrappedValue.fontStyle = $0.isEmpty ? nil : $0 }
+            )
             InspectorSection("Text") {
                 TextField("Curved text", text: spec.text)
                     .textFieldStyle(.roundedBorder)
@@ -296,6 +300,64 @@ struct DesignInspector: View {
                     .onChange(of: model.focusCurvedTextToken) { _, _ in
                         focusCurvedTextFieldIfRequested()
                     }
+                HoverResetRow(
+                    isModified: spec.wrappedValue.fontFamily != "Helvetica Neue" || spec.wrappedValue.fontStyle != "Bold",
+                    help: "Reset Font to Default",
+                    onReset: {
+                        var next = spec.wrappedValue
+                        next.fontFamily = "Helvetica Neue"
+                        next.fontStyle = "Bold"
+                        spec.wrappedValue = next
+                    }
+                ) {
+                    HStack(spacing: 6) {
+                        FontPickerPopoverButton(selection: spec.fontFamily)
+                        Menu {
+                            Button {
+                                style.wrappedValue = ""
+                            } label: {
+                                if style.wrappedValue.isEmpty {
+                                    Label("Regular", systemImage: "checkmark")
+                                } else {
+                                    Text("Regular")
+                                }
+                            }
+                            ForEach(["Bold", "Heavy", "Black", "Medium", "Light"], id: \.self) { weight in
+                                Button {
+                                    style.wrappedValue = weight
+                                } label: {
+                                    if style.wrappedValue == weight {
+                                        Label(weight, systemImage: "checkmark")
+                                    } else {
+                                        Text(weight)
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(style.wrappedValue.isEmpty ? "Regular" : style.wrappedValue)
+                                    .font(Theme.label)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 2)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 8)
+                            .frame(width: 86, height: 24)
+                            .background(Theme.surfaceElevated, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(Theme.hairline, lineWidth: 0.75)
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                    }
+                }
                 HoverResetRow(
                     isModified: (layer.wrappedValue.textArc ?? .top) != .top,
                     help: "Reset Arc Placement to Top",
@@ -542,10 +604,6 @@ struct DesignInspector: View {
     @ViewBuilder
     private func fineTune(_ layer: Binding<DiscLayer>) -> some View {
         if let spec = textSpec(layer) {
-            let style = Binding<String>(
-                get: { spec.wrappedValue.fontStyle ?? "" },
-                set: { spec.wrappedValue.fontStyle = $0.isEmpty ? nil : $0 }
-            )
             let autoSpan = Binding<Bool>(
                 get: { spec.wrappedValue.arcSpanDeg == nil },
                 set: { auto in
@@ -553,27 +611,6 @@ struct DesignInspector: View {
                         : min(340, max(20, CurvedText3D.autoArcSpanDeg(spec.wrappedValue, radiusMm: layer.wrappedValue.radiusMm)))
                 }
             )
-            HoverResetRow(
-                isModified: spec.wrappedValue.fontFamily != "Helvetica Neue" || spec.wrappedValue.fontStyle != "Bold",
-                help: "Reset Font to Default",
-                onReset: {
-                    var next = spec.wrappedValue
-                    next.fontFamily = "Helvetica Neue"
-                    next.fontStyle = "Bold"
-                    spec.wrappedValue = next
-                }
-            ) {
-                HStack(spacing: 6) {
-                    FontPickerPopoverButton(selection: spec.fontFamily)
-                    Picker("Style", selection: style) {
-                        Text("Regular").tag("")
-                        ForEach(["Bold", "Heavy", "Black", "Medium", "Light"], id: \.self) { Text($0).tag($0) }
-                    }
-                    .labelsHidden()
-                    .frame(width: 84)
-                }
-                .controlSize(.small)
-            }
             InstrumentSlider(
                 label: "Tracking",
                 value: spec.trackingEm,
@@ -683,6 +720,17 @@ struct DesignInspector: View {
                 ) {
                     String(format: "%.0f°", $0)
                 }
+
+                Button {
+                    model.openMeshPrep(for: layer.wrappedValue.id)
+                } label: {
+                    Label("Trim & Straighten…", systemImage: "crop.rotate")
+                        .font(.system(size: 12, weight: .medium))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 3)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
             }
             if layer.wrappedValue.fillMode == .ring {
                 HoverResetRow(
@@ -1057,10 +1105,12 @@ struct DesignInspector: View {
                         Toggle("Twin ±1 Orders", isOn: $model.render.twinOrders).toggleStyle(.checkbox)
                         HelpInfoIcon("Simulates both +1 and −1 diffraction reflections seen under a bright lamp.")
                     }
+                    .helpHoverContainer()
                     HStack(spacing: 3) {
                         Toggle("DVD Glare", isOn: $model.render.dvdGlare).toggleStyle(.checkbox)
                         HelpInfoIcon("Simulates subtle surface reflection off the polycarbonate disc layer.")
                     }
+                    .helpHoverContainer()
                 }
                 .font(Theme.label)
                 Spacer(minLength: 0)

@@ -1,0 +1,712 @@
+import AppKit
+import HoloDiscCore
+import simd
+import SwiftUI
+
+/// Session payload opening `SplatImportPrepSheet` either on `.ply`/`.splat` import
+/// or when clicking "Trim & Straighten…" on an existing `.model3D` layer in the Inspector.
+struct SplatPrepSession: Identifiable {
+    enum Source {
+        case splats(
+            url: URL,
+            name: String,
+            rawSplats: [GaussianSplatPoint],
+            includeOnDisc: Bool,
+            centerpiece: Bool
+        )
+        case mesh(
+            name: String,
+            mesh: TriangleMesh,
+            existingLayerID: UUID?,
+            sourceURL: URL?,
+            includeOnDisc: Bool,
+            centerpiece: Bool
+        )
+    }
+
+    let id = UUID()
+    let source: Source
+
+    var title: String {
+        switch source {
+        case .splats(_, let name, _, _, _): name
+        case .mesh(let name, _, _, _, _, _): name
+        }
+    }
+
+    var isEditingExistingLayer: Bool {
+        if case .mesh(_, _, let layerID, _, _, _) = source { return layerID != nil }
+        return false
+    }
+
+    var isSplatSource: Bool {
+        if case .splats = source { return true }
+        return false
+    }
+}
+
+private struct PrepPreviewSample {
+    var position: SIMD3<Float>   // centered, normalized by robust half-extent
+    var luminance: Float
+    var opacity: Float
+}
+
+private enum SplatDetailPreset: Int, CaseIterable, Identifiable {
+    case fast = 4_000
+    case balanced = 12_000
+    case high = 24_000
+
+    var id: Int { rawValue }
+    var label: String {
+        switch self {
+        case .fast: "4K"
+        case .balanced: "12K"
+        case .high: "24K"
+        }
+    }
+}
+
+/// Interactive `.ply` / `.splat` & 3D mesh orientation + crop preparation sheet.
+/// Lets the user straighten upside-down captures, orbit by dragging, slice away
+/// room floors/walls/floaters with a live 3D crop wireframe, and drop a clean
+/// centered hologram onto the disc.
+struct SplatImportPrepSheet: View {
+    @Bindable var model: StudioModel
+    let session: SplatPrepSession
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var yawDeg: Double = 0
+    @State private var pitchDeg: Double = 0
+    @State private var rollDeg: Double = 0
+
+    @State private var minX: Double = -1.0
+    @State private var maxX: Double = 1.0
+    @State private var minY: Double = -1.0
+    @State private var maxY: Double = 1.0
+    @State private var minZ: Double = -1.0
+    @State private var maxZ: Double = 1.0
+    @State private var radialRadius: Double = 1.8
+
+    @State private var minOpacity: Double = 0.18
+    @State private var detailPreset: SplatDetailPreset = .balanced
+
+    @State private var samples: [PrepPreviewSample] = []
+    @State private var totalPointCount: Int = 0
+    @State private var dragStartAngles: (yaw: Double, pitch: Double)?
+    @State private var isApplying = false
+    @State private var errorText: String?
+
+    private var currentCrop: SplatCropBox {
+        SplatCropBox(
+            minX: Float(minX),
+            maxX: Float(maxX),
+            minY: Float(minY),
+            maxY: Float(maxY),
+            minZ: Float(minZ),
+            maxZ: Float(maxZ),
+            radialRadius: Float(radialRadius)
+        )
+    }
+
+    private var keptSampleCount: Int {
+        guard !samples.isEmpty else { return 0 }
+        let rot = GaussianSplatImporter.eulerRotationMatrix(yawDeg: yawDeg, pitchDeg: pitchDeg, rollDeg: rollDeg)
+        let crop = currentCrop
+        let minOp = Float(minOpacity)
+        let isSplat = session.isSplatSource
+        var kept = 0
+        for s in samples {
+            if isSplat && s.opacity < minOp { continue }
+            if crop.contains(rot * s.position) { kept += 1 }
+        }
+        return kept
+    }
+
+    private var hasAnyEdit: Bool {
+        abs(yawDeg) > 0.1 || abs(pitchDeg) > 0.1 || abs(rollDeg) > 0.1 ||
+        !currentCrop.isFull ||
+        (session.isSplatSource && (abs(minOpacity - 0.18) > 0.005 || detailPreset != .balanced))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            headerBar
+            Divider().opacity(0.45)
+
+            HStack(spacing: 16) {
+                previewColumn
+                controlsColumn
+                    .frame(width: 296)
+            }
+            .padding(16)
+
+            Divider().opacity(0.45)
+            footerBar
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+        }
+        .frame(width: 820, height: 572)
+        .onAppear {
+            buildPreviewSamples()
+        }
+    }
+
+    // MARK: - Header
+
+    private var headerBar: some View {
+        HStack(spacing: 10) {
+            Text(session.isEditingExistingLayer ? "Trim & Straighten" : "Prepare 3D Import")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.primary)
+
+            Text(session.title)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            Spacer()
+
+            if let errorText {
+                Text(errorText)
+                    .font(Theme.caption)
+                    .foregroundStyle(Theme.danger)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 13)
+    }
+
+    // MARK: - Left Interactive 3D Preview
+
+    private var previewColumn: some View {
+        VStack(spacing: 10) {
+            ZStack(alignment: .bottomLeading) {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color(hex: 0x090B10))
+
+                Canvas { ctx, size in
+                    drawPreview(in: &ctx, size: size)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .gesture(
+                    DragGesture(minimumDistance: 1)
+                        .onChanged { value in
+                            if dragStartAngles == nil {
+                                dragStartAngles = (yawDeg, pitchDeg)
+                            }
+                            guard let start = dragStartAngles else { return }
+                            yawDeg = wrapAngle(start.yaw + Double(value.translation.width) * 0.55)
+                            pitchDeg = wrapAngle(start.pitch + Double(value.translation.height) * 0.55)
+                        }
+                        .onEnded { _ in
+                            dragStartAngles = nil
+                        }
+                )
+
+                // Subtle bottom-left status readout
+                HStack(spacing: 8) {
+                    let frac = samples.isEmpty ? 0 : Double(keptSampleCount) / Double(samples.count)
+                    let estKept = Int((Double(totalPointCount) * frac).rounded())
+                    Text(session.isSplatSource
+                         ? "\(estKept.formatted()) pts kept · Drag to rotate"
+                         : "\(estKept.formatted()) tris kept · Drag to rotate")
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.78))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(.ultraThinMaterial, in: Capsule())
+                .padding(10)
+                .allowsHitTesting(false)
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Theme.hairline, lineWidth: 0.75)
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            // Quick 90° / 180° orientation buttons (huge for upside-down .ply scans)
+            HStack(spacing: 6) {
+                quickOrientButton("Flip 180°", symbol: "arrow.up.arrow.down") {
+                    HapticManager.shared.detent()
+                    rollDeg = wrapAngle(rollDeg + 180)
+                }
+                quickOrientButton("Yaw −90°", symbol: "rotate.left") {
+                    HapticManager.shared.detent()
+                    yawDeg = wrapAngle(yawDeg - 90)
+                }
+                quickOrientButton("Yaw +90°", symbol: "rotate.right") {
+                    HapticManager.shared.detent()
+                    yawDeg = wrapAngle(yawDeg + 90)
+                }
+                quickOrientButton("Pitch +90°", symbol: "arrow.trianglehead.2.clockwise") {
+                    HapticManager.shared.detent()
+                    pitchDeg = wrapAngle(pitchDeg + 90)
+                }
+            }
+        }
+    }
+
+    private func quickOrientButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+    }
+
+    // MARK: - Right Controls Column
+
+    private var controlsColumn: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                InspectorSection(
+                    "Orientation",
+                    isModified: abs(yawDeg) > 0.1 || abs(pitchDeg) > 0.1 || abs(rollDeg) > 0.1,
+                    onReset: {
+                        yawDeg = 0; pitchDeg = 0; rollDeg = 0
+                    }
+                ) {
+                    compactSlider("Yaw", value: $yawDeg, range: -180...180, unit: "°")
+                    compactSlider("Pitch", value: $pitchDeg, range: -180...180, unit: "°")
+                    compactSlider("Roll", value: $rollDeg, range: -180...180, unit: "°")
+                }
+
+                Divider().opacity(0.4)
+
+                InspectorSection(
+                    "Trim & Crop",
+                    help: "Slices away room walls, floors, and background clutter. The surviving subject is automatically centered and scaled to fill the hologram.",
+                    isModified: !currentCrop.isFull,
+                    onReset: {
+                        minX = -1; maxX = 1
+                        minY = -1; maxY = 1
+                        minZ = -1; maxZ = 1
+                        radialRadius = 1.8
+                    }
+                ) {
+                    compactSlider(
+                        "Radius",
+                        value: $radialRadius,
+                        range: 0.25...1.80,
+                        formatted: { $0 >= 1.74 ? "Off" : String(format: "%.0f%%", $0 * 100) }
+                    )
+                    compactSlider(
+                        "Floor",
+                        value: Binding(
+                            get: { minY },
+                            set: { minY = min($0, maxY - 0.08) }
+                        ),
+                        range: -1.0...0.85,
+                        formatted: { String(format: "%+.2f", $0) }
+                    )
+                    compactSlider(
+                        "Top",
+                        value: Binding(
+                            get: { maxY },
+                            set: { maxY = max($0, minY + 0.08) }
+                        ),
+                        range: -0.85...1.0,
+                        formatted: { String(format: "%+.2f", $0) }
+                    )
+                    compactSlider(
+                        "Left",
+                        value: Binding(
+                            get: { minX },
+                            set: { minX = min($0, maxX - 0.08) }
+                        ),
+                        range: -1.0...0.85,
+                        formatted: { String(format: "%+.2f", $0) }
+                    )
+                    compactSlider(
+                        "Right",
+                        value: Binding(
+                            get: { maxX },
+                            set: { maxX = max($0, minX + 0.08) }
+                        ),
+                        range: -0.85...1.0,
+                        formatted: { String(format: "%+.2f", $0) }
+                    )
+                    compactSlider(
+                        "Back",
+                        value: Binding(
+                            get: { minZ },
+                            set: { minZ = min($0, maxZ - 0.08) }
+                        ),
+                        range: -1.0...0.85,
+                        formatted: { String(format: "%+.2f", $0) }
+                    )
+                    compactSlider(
+                        "Front",
+                        value: Binding(
+                            get: { maxZ },
+                            set: { maxZ = max($0, minZ + 0.08) }
+                        ),
+                        range: -0.85...1.0,
+                        formatted: { String(format: "%+.2f", $0) }
+                    )
+                }
+
+                if session.isSplatSource {
+                    Divider().opacity(0.4)
+                    InspectorSection(
+                        "Splat Cleanup",
+                        help: "Opacity Cut strips foggy background floaters; Detail sets how many top splats become hologram facets."
+                    ) {
+                        compactSlider(
+                            "Opacity Cut",
+                            value: $minOpacity,
+                            range: 0.05...0.85,
+                            formatted: { String(format: "%.0f%%", $0 * 100) }
+                        )
+                        SegmentedRow(
+                            title: "Splat Detail",
+                            selection: $detailPreset,
+                            options: SplatDetailPreset.allCases.map { ($0, $0.label) },
+                            equalWidth: true
+                        )
+                    }
+                }
+            }
+            .padding(.trailing, 4)
+        }
+        .scrollIndicators(.automatic)
+    }
+
+    private func compactSlider(
+        _ title: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        unit: String = "",
+        formatted: ((Double) -> String)? = nil
+    ) -> some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 68, alignment: .leading)
+            Slider(value: value, in: range)
+                .controlSize(.small)
+                .tint(Theme.accent)
+            Text(formatted?(value.wrappedValue) ?? String(format: "%.0f%@", value.wrappedValue, unit))
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                .foregroundStyle(.primary)
+                .frame(width: 40, alignment: .trailing)
+        }
+    }
+
+    // MARK: - Footer
+
+    private var footerBar: some View {
+        HStack(spacing: 10) {
+            Button("Reset All") {
+                HapticManager.shared.detent()
+                yawDeg = 0; pitchDeg = 0; rollDeg = 0
+                minX = -1; maxX = 1
+                minY = -1; maxY = 1
+                minZ = -1; maxZ = 1
+                radialRadius = 1.8
+                minOpacity = 0.18
+                detailPreset = .balanced
+                errorText = nil
+            }
+            .buttonStyle(.bordered)
+            .disabled(!hasAnyEdit || isApplying)
+
+            Spacer()
+
+            Button("Cancel") { dismiss() }
+                .keyboardShortcut(.cancelAction)
+                .disabled(isApplying)
+
+            Button {
+                applyAndAdd()
+            } label: {
+                if isApplying {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Applying…")
+                    }
+                } else {
+                    Label(
+                        session.isEditingExistingLayer ? "Apply Trim" : "Add to Disc",
+                        systemImage: session.isEditingExistingLayer ? "checkmark.circle.fill" : "plus.circle.fill"
+                    )
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Theme.accent)
+            .disabled(isApplying || keptSampleCount == 0)
+            .keyboardShortcut(.defaultAction)
+        }
+    }
+
+    // MARK: - Preview Sampling & 3D Wireframe Renderer
+
+    private func buildPreviewSamples() {
+        switch session.source {
+        case .splats(_, _, let raw, _, _):
+            totalPointCount = raw.count
+            guard !raw.isEmpty else { samples = []; return }
+            let xs = raw.map(\.position.x).sorted()
+            let ys = raw.map(\.position.y).sorted()
+            let zs = raw.map(\.position.z).sorted()
+            let lo = Int(Float(raw.count - 1) * 0.025)
+            let hi = max(lo, Int(Float(raw.count - 1) * 0.975))
+            let minB = SIMD3<Float>(xs[lo], ys[lo], zs[lo])
+            let maxB = SIMD3<Float>(xs[hi], ys[hi], zs[hi])
+            let center = (minB + maxB) * 0.5
+            let ext = maxB - minB
+            let half = max(1e-4, max(ext.x, max(ext.y, ext.z)) * 0.5)
+            let invHalf = 1.0 / half
+
+            let maxPreview = 9_000
+            let step = max(1, raw.count / maxPreview)
+            var out: [PrepPreviewSample] = []
+            out.reserveCapacity(min(raw.count, maxPreview))
+            var i = 0
+            while i < raw.count {
+                let s = raw[i]
+                let np = (s.position - center) * invHalf
+                if abs(np.x) <= 1.35 && abs(np.y) <= 1.35 && abs(np.z) <= 1.35 {
+                    out.append(PrepPreviewSample(position: np, luminance: s.luminance, opacity: s.opacity))
+                }
+                i += step
+            }
+            samples = out
+
+        case .mesh(_, let mesh, _, _, _, _):
+            let norm = mesh.normalized()
+            let triCount = norm.triangleCount
+            totalPointCount = triCount
+            guard triCount > 0 else { samples = []; return }
+            let maxPreview = 9_000
+            let step = max(1, triCount / maxPreview)
+            let light = simd_normalize(SIMD3<Float>(-0.3, 0.65, 0.7))
+            var out: [PrepPreviewSample] = []
+            out.reserveCapacity(min(triCount, maxPreview))
+            var t = 0
+            while t < triCount {
+                let base = t * 3
+                let pa = norm.positions[Int(norm.indices[base])]
+                let pb = norm.positions[Int(norm.indices[base + 1])]
+                let pc = norm.positions[Int(norm.indices[base + 2])]
+                let c = (pa + pb + pc) * (1.0 / 3.0)
+                let fn = simd_cross(pb - pa, pc - pa)
+                let fl = simd_length(fn)
+                var n = fl > 1e-8 ? fn / fl : SIMD3<Float>(0, 0, 1)
+                if n.z < 0 { n = -n }
+                let lum = min(1.0, max(0.18, 0.28 + 0.72 * max(0, simd_dot(n, light))))
+                out.append(PrepPreviewSample(position: c, luminance: lum, opacity: 1.0))
+                t += step
+            }
+            samples = out
+        }
+    }
+
+    private func drawPreview(in ctx: inout GraphicsContext, size: CGSize) {
+        let cx = size.width * 0.5
+        let cy = size.height * 0.5
+        let scale = min(size.width, size.height) * 0.36
+        let rot = GaussianSplatImporter.eulerRotationMatrix(yawDeg: yawDeg, pitchDeg: pitchDeg, rollDeg: rollDeg)
+        let crop = currentCrop
+        let minOp = Float(minOpacity)
+        let isSplat = session.isSplatSource
+
+        // Subtle perspective projection looking from +Z toward origin (slightly elevated 10°)
+        let viewPitch = Float(-10.0 * .pi / 180.0)
+        let cv = cos(viewPitch), sv = sin(viewPitch)
+        func project(_ p: SIMD3<Float>) -> (CGPoint, Float) {
+            let vy = p.y * cv - p.z * sv
+            let vz = p.y * sv + p.z * cv
+            let persp = 3.2 / max(0.8, 3.2 - vz)
+            let sx = cx + CGFloat(p.x * persp) * scale
+            let sy = cy - CGFloat(vy * persp) * scale
+            return (CGPoint(x: sx, y: sy), vz)
+        }
+
+        // 1. Subtle horizon axes (X red-muted, Y green-muted, Z cyan-muted)
+        let origin = project(.zero).0
+        let axes: [(SIMD3<Float>, Color)] = [
+            (SIMD3(0.45, 0, 0), Color.red.opacity(0.32)),
+            (SIMD3(0, 0.45, 0), Color.green.opacity(0.32)),
+            (SIMD3(0, 0, 0.45), Color.cyan.opacity(0.32)),
+        ]
+        for (axisEnd, color) in axes {
+            var p = Path()
+            p.move(to: origin)
+            p.addLine(to: project(axisEnd).0)
+            ctx.stroke(p, with: .color(color), lineWidth: 1)
+        }
+
+        // 2. Depth-sorted point preview (trimmed points dim, kept points bright & crisp)
+        struct DrawPt {
+            var x: CGFloat
+            var y: CGFloat
+            var z: Float
+            var lum: Float
+            var kept: Bool
+        }
+        var pts: [DrawPt] = []
+        pts.reserveCapacity(samples.count)
+        for s in samples {
+            let pRot = rot * s.position
+            let opacityOK = !isSplat || s.opacity >= minOp
+            let kept = opacityOK && crop.contains(pRot)
+            let (pt, vz) = project(pRot)
+            pts.append(DrawPt(x: pt.x, y: pt.y, z: vz, lum: s.luminance, kept: kept))
+        }
+        pts.sort { $0.z < $1.z }
+
+        for p in pts {
+            if p.kept {
+                let depthBoost = min(1.0, max(0.35, 0.62 + Double(p.z) * 0.25))
+                let b = min(1.0, max(0.22, Double(p.lum) * depthBoost))
+                let dotSize: CGFloat = p.z > 0.2 ? 2.4 : 1.9
+                let rect = CGRect(x: p.x - dotSize * 0.5, y: p.y - dotSize * 0.5, width: dotSize, height: dotSize)
+                ctx.fill(
+                    Path(ellipseIn: rect),
+                    with: .color(Color(red: b * 0.78, green: b * 0.94, blue: min(1.0, b * 1.08), opacity: 0.92))
+                )
+            } else {
+                let rect = CGRect(x: p.x - 0.8, y: p.y - 0.8, width: 1.6, height: 1.6)
+                ctx.fill(Path(rect), with: .color(Color.white.opacity(0.08)))
+            }
+        }
+
+        // 3. Live 3D crop wireframe box
+        let rawCorners: [SIMD3<Float>] = [
+            SIMD3(crop.minX, crop.minY, crop.minZ),
+            SIMD3(crop.maxX, crop.minY, crop.minZ),
+            SIMD3(crop.maxX, crop.maxY, crop.minZ),
+            SIMD3(crop.minX, crop.maxY, crop.minZ),
+            SIMD3(crop.minX, crop.minY, crop.maxZ),
+            SIMD3(crop.maxX, crop.minY, crop.maxZ),
+            SIMD3(crop.maxX, crop.maxY, crop.maxZ),
+            SIMD3(crop.minX, crop.maxY, crop.maxZ),
+        ]
+        let corners: [CGPoint] = rawCorners.map { project($0).0 }
+
+        let edges = [
+            (0, 1), (1, 2), (2, 3), (3, 0),
+            (4, 5), (5, 6), (6, 7), (7, 4),
+            (0, 4), (1, 5), (2, 6), (3, 7),
+        ]
+        var boxPath = Path()
+        for (a, b) in edges {
+            boxPath.move(to: corners[a])
+            boxPath.addLine(to: corners[b])
+        }
+        let boxActive = !crop.isFull
+        ctx.stroke(
+            boxPath,
+            with: .color(boxActive ? Theme.accent.opacity(0.68) : Color.white.opacity(0.16)),
+            style: StrokeStyle(lineWidth: boxActive ? 1.15 : 0.75, dash: boxActive ? [] : [4, 4])
+        )
+
+        // 4. Radial isolation sphere ring when radial trim is active
+        if crop.radialRadius < 1.74 {
+            let r = crop.radialRadius
+            var ring = Path()
+            let steps = 64
+            for i in 0...steps {
+                let a = Float(i) / Float(steps) * 2 * .pi
+                let pt = project(SIMD3(cos(a) * r, sin(a) * r, 0)).0
+                if i == 0 { ring.move(to: pt) } else { ring.addLine(to: pt) }
+            }
+            ctx.stroke(ring, with: .color(Theme.accent.opacity(0.55)), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+        }
+    }
+
+    // MARK: - Commit
+
+    private func applyAndAdd() {
+        isApplying = true
+        errorText = nil
+        let yaw = yawDeg, pitch = pitchDeg, roll = rollDeg
+        let crop = currentCrop
+        let minOp = Float(minOpacity)
+        let maxSplats = detailPreset.rawValue
+        let source = session.source
+
+        Task {
+            do {
+                let finalMesh: TriangleMesh = try await Task.detached(priority: .userInitiated) {
+                    switch source {
+                    case .splats(_, let name, let rawSplats, _, _):
+                        let opts = GaussianSplatImportOptions(
+                            maxSplats: maxSplats,
+                            minOpacity: minOp,
+                            yawDeg: yaw,
+                            pitchDeg: pitch,
+                            rollDeg: roll,
+                            crop: crop
+                        )
+                        return try GaussianSplatImporter.buildHologramMesh(
+                            from: rawSplats,
+                            options: opts,
+                            sourceName: name
+                        )
+                    case .mesh(_, let mesh, _, _, _, _):
+                        let trimmed = mesh.cropped(yawDeg: yaw, pitchDeg: pitch, rollDeg: roll, crop: crop)
+                        guard !trimmed.isEmpty else {
+                            throw ModelImportError.parse("Crop removed all geometry. Expand the crop box and try again.")
+                        }
+                        return trimmed
+                    }
+                }.value
+
+                await MainActor.run {
+                    switch source {
+                    case .splats(let url, let name, _, let includeOnDisc, let centerpiece):
+                        model.finishPreparedModelImport(
+                            mesh: finalMesh,
+                            name: name,
+                            sourceURL: url,
+                            includeOnDisc: includeOnDisc,
+                            centerpiece: centerpiece,
+                            isSplat: true
+                        )
+                    case .mesh(let name, _, let existingLayerID, let sourceURL, let includeOnDisc, let centerpiece):
+                        if let layerID = existingLayerID {
+                            model.applyPreparedMeshTrim(finalMesh, to: layerID)
+                        } else {
+                            model.finishPreparedModelImport(
+                                mesh: finalMesh,
+                                name: name,
+                                sourceURL: sourceURL,
+                                includeOnDisc: includeOnDisc,
+                                centerpiece: centerpiece,
+                                isSplat: false
+                            )
+                        }
+                    }
+                    HapticManager.shared.detent()
+                    isApplying = false
+                    dismiss()
+                }
+            } catch {
+                await MainActor.run {
+                    errorText = error.localizedDescription
+                    isApplying = false
+                }
+            }
+        }
+    }
+
+    private func wrapAngle(_ deg: Double) -> Double {
+        var v = deg.truncatingRemainder(dividingBy: 360)
+        if v > 180 { v -= 360 }
+        if v < -180 { v += 360 }
+        return v
+    }
+}

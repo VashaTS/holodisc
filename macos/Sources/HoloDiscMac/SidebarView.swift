@@ -103,7 +103,7 @@ struct SidebarView: View {
 
     private var pinnedQuickAddBar: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text("Add")
+            Text("Add Element")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)
 
@@ -416,6 +416,14 @@ struct SidebarView: View {
                     if let url = URL(string: "https://www.holodisc.app/#hardware") {
                         NSWorkspace.shared.open(url)
                     }
+                }
+
+                SidebarFooterButton(
+                    title: "Send Feedback",
+                    symbol: "bubble.left.and.text.bubble.right",
+                    help: "Send feedback, ideas, or bug reports"
+                ) {
+                    model.showFeedbackSheet = true
                 }
 
                 SidebarFooterButton(

@@ -1,5 +1,5 @@
 import Foundation
-#if canImport(ActivityKit) && compiler(>=6.4.4)
+#if canImport(ActivityKit) && compiler(>=6.4.2)
 import ActivityKit
 #endif
 
@@ -317,7 +317,7 @@ public enum BurnLiveActivityFormatter {
 
 // MARK: - Native macOS 27.3+ ActivityKit Attributes
 
-#if canImport(ActivityKit) && compiler(>=6.4.4)
+#if canImport(ActivityKit) && compiler(>=6.4.2)
 @available(macOS 27.3, iOS 16.1, *)
 public struct BurnActivityAttributes: ActivityAttributes, Sendable {
     public struct ContentState: Codable, Hashable, Sendable {

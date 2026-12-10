@@ -1,4 +1,6 @@
 import AppKit
+import CosmoFeedbackCore
+import CosmoFeedbackUI
 import HoloDiscCore
 import SwiftUI
 
@@ -127,6 +129,15 @@ struct HoloDiscApp: App {
                 Button("Reset Camera") { model.resetView() }.keyboardShortcut("0")
                 Divider()
             }
+            CommandGroup(replacing: .help) {
+                Button("Send Feedback…") { model.showFeedbackSheet = true }
+                Divider()
+                Button("Hardware Guide") {
+                    if let url = URL(string: "https://www.holodisc.app/#hardware") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            }
         }
         Settings {
             ConnectionsSettingsView(model: model)
@@ -142,6 +153,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AppIconManager.shared.applyCurrentIcon()
         GoogleFontLibrary.shared.registerCachedFonts()
         BurnNotificationManager.shared.configureIfBundled()
+        let feedbackConfig = StudioModel.shared.feedbackConfiguration
+        Task.detached(priority: .utility) {
+            _ = await FeedbackClient(configuration: feedbackConfig).flushOutbox()
+        }
         NSApp.activate(ignoringOtherApps: true)
         StudioSnapshotQA.runIfRequested()
         StudioE2EHarness.runIfRequested()
@@ -286,6 +301,14 @@ struct ContentView: View {
         .sheet(isPresented: $model.showDepthSheet) { DepthHologramSheet(model: model) }
         .sheet(isPresented: $model.showZoetropeSheet) { ZoetropeDecalSheetView(model: model) }
         .sheet(isPresented: $model.showOnboardingSheet) { AgentOnboardingSheet(model: model) }
+        .cosmoFeedbackSheet(
+            isPresented: $model.showFeedbackSheet,
+            configuration: model.feedbackConfiguration,
+            screen: model.showHome ? "home" : model.mode.rawValue
+        )
+        .sheet(item: $model.splatPrepSession) { session in
+            SplatImportPrepSheet(model: model, session: session)
+        }
         .sheet(isPresented: $installer.showInstallSheet) { InstallHoloDiscSheet(installer: installer) }
         .task {
             installer.checkOnLaunch()

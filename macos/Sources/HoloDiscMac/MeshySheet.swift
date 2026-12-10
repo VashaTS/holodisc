@@ -10,6 +10,8 @@ struct MeshySheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openSettings) private var openSettings
     @State private var imageTargeted = false
+    @State private var pasteFeedback: String?
+    @State private var pasteEventMonitor: Any?
     @FocusState private var promptFocused: Bool
 
     var body: some View {
@@ -38,16 +40,39 @@ struct MeshySheet: View {
 
             Divider()
 
-            ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 16) {
-                    if saved {
-                        SavedAssetsList(model: model)
-                    } else {
-                        generator
+            Group {
+                if saved {
+                    ScrollView(.vertical) {
+                        VStack(alignment: .leading, spacing: 16) {
+                            SavedAssetsList(model: model)
+                        }
+                        .padding(20)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else if meshy.mode == .image {
+                    VStack(alignment: .leading, spacing: 14) {
+                        imageDrop
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                        topologyControl
+
+                        result
+                    }
+                    .padding(20)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .contentShape(Rectangle())
+                    .onDrop(of: [.fileURL, .png, .jpeg, .tiff, .image], isTargeted: $imageTargeted) { providers in
+                        handleImageDrop(providers)
+                    }
+                } else {
+                    ScrollView(.vertical) {
+                        VStack(alignment: .leading, spacing: 16) {
+                            generator
+                        }
+                        .padding(20)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                .padding(20)
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -60,36 +85,14 @@ struct MeshySheet: View {
         .frame(width: 560, height: 540)
         .onAppear {
             if model.meshy.mode == .text { promptFocused = true }
+            installPasteMonitor()
+        }
+        .onDisappear {
+            removePasteMonitor()
         }
     }
 
-    @ViewBuilder private var generator: some View {
-        let meshy = model.meshy
-        if meshy.mode == .image {
-            imageDrop
-        } else {
-            TextField(
-                "Describe one sculptural object — e.g. chrome koi fish, coiled",
-                text: Bindable(meshy).prompt,
-                axis: .vertical
-            )
-            .font(.system(size: 13))
-            .lineLimit(2...8)
-            .textFieldStyle(.plain)
-            .padding(12)
-            .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(promptFocused ? Theme.accent.opacity(0.75) : Theme.hairline, lineWidth: 1)
-            )
-            .focused($promptFocused)
-            .disabled(meshy.isWorking)
-            .accessibilityLabel("3D model prompt")
-
-            Toggle("Refine with PBR textures (slower)", isOn: Bindable(meshy).refineWithPBR)
-                .font(Theme.label)
-        }
-
+    private var topologyControl: some View {
         FieldGroup(
             "Mesh Topology",
             help: MeshyModelType.allCases
@@ -98,10 +101,36 @@ struct MeshySheet: View {
         ) {
             SegmentedRow(
                 title: "Topology",
-                selection: Bindable(meshy).modelType,
+                selection: Bindable(model.meshy).modelType,
                 options: MeshyModelType.allCases.map { ($0, $0.label) }
             )
         }
+    }
+
+    @ViewBuilder private var generator: some View {
+        let meshy = model.meshy
+        TextField(
+            "Describe one sculptural object — e.g. chrome koi fish, coiled",
+            text: Bindable(meshy).prompt,
+            axis: .vertical
+        )
+        .font(.system(size: 13))
+        .lineLimit(2...8)
+        .textFieldStyle(.plain)
+        .padding(12)
+        .background(Theme.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(promptFocused ? Theme.accent.opacity(0.75) : Theme.hairline, lineWidth: 1)
+        )
+        .focused($promptFocused)
+        .disabled(meshy.isWorking)
+        .accessibilityLabel("3D model prompt")
+
+        Toggle("Refine with PBR textures (slower)", isOn: Bindable(meshy).refineWithPBR)
+            .font(Theme.label)
+
+        topologyControl
 
         result
     }
@@ -160,76 +189,227 @@ struct MeshySheet: View {
 
     private var imageDrop: some View {
         let meshy = model.meshy
-        return HStack(spacing: 10) {
+        let hasImage = meshy.imageURL != nil
+        return ZStack(alignment: .topTrailing) {
             Button {
-                let panel = NSOpenPanel()
-                panel.allowedContentTypes = [.png, .jpeg]
-                if panel.runModal() == .OK { meshy.imageURL = panel.url }
+                chooseImageFile()
             } label: {
-                HStack(spacing: 12) {
+                VStack(spacing: 10) {
                     if let url = meshy.imageURL, let image = NSImage(contentsOf: url) {
                         Image(nsImage: image)
                             .resizable()
                             .scaledToFit()
-                            .frame(width: 64, height: 64)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        Text(url.lastPathComponent)
-                            .font(Theme.labelMedium)
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+
+                        HStack(spacing: 8) {
+                            Text(url.lastPathComponent)
+                                .font(Theme.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Text("· Click, drop, or ⌘V to replace")
+                                .font(Theme.caption)
+                                .foregroundStyle(Theme.textFaint)
+                                .lineLimit(1)
+                        }
                     } else {
+                        Spacer(minLength: 0)
                         Image(systemName: "photo.badge.plus")
-                            .font(.system(size: 24))
+                            .font(.system(size: 32, weight: .light))
                             .foregroundStyle(imageTargeted ? Theme.accent : .secondary)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Drop a PNG or JPEG, or click to choose")
-                                .font(Theme.labelMedium)
+
+                        VStack(spacing: 4) {
+                            Text("Drop an image, paste (⌘V), or click to upload")
+                                .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(.primary)
                             Text("Single subject on a clean background produces the cleanest mesh")
                                 .font(Theme.caption)
                                 .foregroundStyle(.secondary)
                         }
+
+                        if let pasteFeedback {
+                            Text(pasteFeedback)
+                                .font(Theme.caption)
+                                .foregroundStyle(Theme.warn)
+                                .padding(.top, 2)
+                        }
+                        Spacer(minLength: 0)
                     }
-                    Spacer(minLength: 0)
                 }
+                .padding(18)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(meshy.isWorking)
 
-            if meshy.imageURL != nil {
-                Button {
-                    meshy.imageURL = nil
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 16))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Circle())
+            HStack(spacing: 6) {
+                if !hasImage {
+                    Button {
+                        pasteImageFromClipboard()
+                    } label: {
+                        Label("Paste", systemImage: "doc.on.clipboard")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(meshy.isWorking)
+                } else {
+                    Button {
+                        pasteImageFromClipboard()
+                    } label: {
+                        Label("Paste", systemImage: "doc.on.clipboard")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(meshy.isWorking)
+
+                    Button {
+                        meshy.imageURL = nil
+                        pasteFeedback = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(meshy.isWorking)
+                    .accessibilityLabel("Remove image")
                 }
-                .buttonStyle(.plain)
-                .disabled(meshy.isWorking)
-                .accessibilityLabel("Remove image")
             }
+            .padding(10)
         }
-        .padding(14)
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
             imageTargeted ? Theme.accent.opacity(0.14) : Theme.surfaceSubtle,
-            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(imageTargeted ? Theme.accent : Theme.hairline, style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(
+                    imageTargeted ? Theme.accent : Theme.hairline,
+                    style: StrokeStyle(lineWidth: imageTargeted ? 1.5 : 1, dash: [6, 4])
+                )
         )
-        .onDrop(of: [.fileURL], isTargeted: $imageTargeted) { providers in
-            Task {
-                if let url = await StudioModel.urls(from: providers).first(where: {
-                    ["png", "jpg", "jpeg"].contains($0.pathExtension.lowercased())
-                }) { meshy.imageURL = url }
+    }
+
+    private func chooseImageFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.png, .jpeg, .heic, .tiff, .webP]
+        if panel.runModal() == .OK, let url = panel.url {
+            acceptImageURL(url)
+        }
+    }
+
+    private func installPasteMonitor() {
+        guard pasteEventMonitor == nil else { return }
+        pasteEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            guard mods == .command,
+                  event.charactersIgnoringModifiers?.lowercased() == "v",
+                  model.meshy.mode == .image,
+                  !model.meshy.isWorking else {
+                return event
             }
+            if pasteImageFromClipboard() {
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func removePasteMonitor() {
+        if let monitor = pasteEventMonitor {
+            NSEvent.removeMonitor(monitor)
+            pasteEventMonitor = nil
+        }
+    }
+
+    @discardableResult
+    private func pasteImageFromClipboard() -> Bool {
+        let pb = NSPasteboard.general
+        // 1. Copied image file URL from Finder
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           let url = urls.first(where: { ["png", "jpg", "jpeg", "heic", "webp", "tif", "tiff"].contains($0.pathExtension.lowercased()) }) {
+            acceptImageURL(url)
             return true
+        }
+        // 2. Copied image bitmap (CleanShot, Screenshot, Safari Copy Image, Preview, ChatGPT)
+        if let image = NSImage(pasteboard: pb), let saved = writeTemporaryPNG(from: image) {
+            model.meshy.imageURL = saved
+            pasteFeedback = nil
+            HapticManager.shared.detent()
+            return true
+        }
+        pasteFeedback = "No image found on clipboard"
+        return false
+    }
+
+    private func acceptImageURL(_ url: URL) {
+        let ext = url.pathExtension.lowercased()
+        if ["png", "jpg", "jpeg"].contains(ext) {
+            model.meshy.imageURL = url
+            pasteFeedback = nil
+            HapticManager.shared.detent()
+            return
+        }
+        if let image = NSImage(contentsOf: url), let pngURL = writeTemporaryPNG(from: image, stem: url.deletingPathExtension().lastPathComponent) {
+            model.meshy.imageURL = pngURL
+            pasteFeedback = nil
+            HapticManager.shared.detent()
+        }
+    }
+
+    private func handleImageDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard !model.meshy.isWorking else { return false }
+        Task { @MainActor in
+            let urls = await StudioModel.urls(from: providers)
+            if let url = urls.first(where: {
+                ["png", "jpg", "jpeg", "heic", "webp", "tif", "tiff"].contains($0.pathExtension.lowercased())
+            }) {
+                acceptImageURL(url)
+                return
+            }
+            // Fallback: dragged image bytes (e.g. dragged directly from Safari or Preview)
+            for provider in providers {
+                for typeID in [UTType.png.identifier, UTType.jpeg.identifier, UTType.tiff.identifier, UTType.image.identifier] {
+                    if provider.hasItemConformingToTypeIdentifier(typeID) {
+                        let data: Data? = await withCheckedContinuation { cont in
+                            provider.loadDataRepresentation(forTypeIdentifier: typeID) { d, _ in cont.resume(returning: d) }
+                        }
+                        if let data, let image = NSImage(data: data), let saved = writeTemporaryPNG(from: image) {
+                            model.meshy.imageURL = saved
+                            pasteFeedback = nil
+                            HapticManager.shared.detent()
+                            return
+                        }
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    private func writeTemporaryPNG(from image: NSImage, stem: String = "Clipboard Image") -> URL? {
+        guard let tiff = image.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let pngData = rep.representation(using: .png, properties: [:]) else {
+            return nil
+        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("holodisc-meshy-paste", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let stamp = Int(Date().timeIntervalSince1970)
+        let safeStem = stem.replacingOccurrences(of: "/", with: "-")
+        let outURL = dir.appendingPathComponent("\(safeStem)-\(stamp).png")
+        do {
+            try pngData.write(to: outURL, options: .atomic)
+            return outURL
+        } catch {
+            return nil
         }
     }
 
@@ -564,7 +744,7 @@ struct ConnectionsSettingsView: View {
         let buildNumber = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
         Section {
             HStack(alignment: .center, spacing: 14) {
-                if let icon = AppIconManager.shared.image(for: AppIconManager.shared.selected) {
+                if let icon = AppIconManager.shared.previewImage(for: AppIconManager.shared.selected, pointSize: 56) {
                     Image(nsImage: icon)
                         .resizable()
                         .interpolation(.high)
@@ -616,6 +796,17 @@ struct ConnectionsSettingsView: View {
                     }
                 } label: {
                     Label("Portfolio", systemImage: "safari")
+                        .font(.system(size: 13, weight: .medium))
+                        .padding(.horizontal, 14)
+                        .frame(height: 36)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+
+                Button {
+                    model.showFeedbackSheet = true
+                } label: {
+                    Label("Send Feedback", systemImage: "bubble.left.and.text.bubble.right")
                         .font(.system(size: 13, weight: .medium))
                         .padding(.horizontal, 14)
                         .frame(height: 36)

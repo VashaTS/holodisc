@@ -197,12 +197,15 @@ struct AgentOnboardingSheet: View {
         VStack(spacing: 0) {
             // Calm hero header
             VStack(spacing: 12) {
-                if let iconImage = AppIconManager.shared.image(for: AppIconManager.shared.selected) {
+                if let iconImage = AppIconManager.shared.previewImage(for: AppIconManager.shared.selected, pointSize: 72) {
+                    let squircle = RoundedRectangle(cornerRadius: 16.2, style: .continuous)
                     Image(nsImage: iconImage)
                         .resizable()
                         .interpolation(.high)
                         .aspectRatio(contentMode: .fit)
                         .frame(width: 72, height: 72)
+                        .clipShape(squircle)
+                        .overlay(squircle.strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75))
                         .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
                 } else {
                     ZStack {

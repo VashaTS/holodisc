@@ -325,17 +325,51 @@ extension View {
 
 // MARK: - Native Inspector & Sheet Building Blocks
 
-/// Compact `?` help icon that opens a plain-English explanation popover when clicked.
+private struct HelpContainerHoveredKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
+
+extension EnvironmentValues {
+    var helpContainerHovered: Bool {
+        get { self[HelpContainerHoveredKey.self] }
+        set { self[HelpContainerHoveredKey.self] = newValue }
+    }
+}
+
+private struct HelpHoverContainerModifier: ViewModifier {
+    @State private var hovered = false
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.helpContainerHovered, hovered)
+            .contentShape(Rectangle())
+            .onHover { hovered = $0 }
+    }
+}
+
+extension View {
+    /// Marks a row/container so any `HelpInfoIcon` inside reveals smoothly on hover (just like reset buttons).
+    func helpHoverContainer() -> some View {
+        modifier(HelpHoverContainerModifier())
+    }
+}
+
+/// Compact `?` help icon that reveals on hover of its item container (or while its popover is open)
+/// and opens a plain-English explanation popover when clicked.
 struct HelpInfoIcon: View {
     let text: String
+    var visible: Bool? = nil
+    @Environment(\.helpContainerHovered) private var containerHovered
     @State private var hovered = false
     @State private var showingPopover = false
 
-    init(_ text: String) {
+    init(_ text: String, visible: Bool? = nil) {
         self.text = text
+        self.visible = visible
     }
 
     var body: some View {
+        let isShown = (visible ?? containerHovered) || showingPopover
         Button {
             showingPopover.toggle()
         } label: {
@@ -349,6 +383,10 @@ struct HelpInfoIcon: View {
         .onHover { hovered = $0 }
         .accessibilityLabel("Help")
         .accessibilityHint(text)
+        .opacity(isShown ? 1 : 0)
+        .allowsHitTesting(isShown)
+        .accessibilityHidden(!isShown)
+        .animation(.easeOut(duration: 0.12), value: isShown)
         .popover(isPresented: $showingPopover, arrowEdge: .top) {
             Text(text)
                 .font(Theme.caption)
@@ -418,6 +456,7 @@ struct HoverResetRow<Content: View>: View {
             content
             InspectorResetButton(visible: hovered && isModified, help: help, action: onReset)
         }
+        .environment(\.helpContainerHovered, hovered)
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
     }
@@ -456,7 +495,7 @@ struct InspectorSection<Content: View>: View {
                     .font(Theme.sectionHeader)
                     .foregroundStyle(.primary)
                 if let help {
-                    HelpInfoIcon(help)
+                    HelpInfoIcon(help, visible: hovered)
                 }
                 Spacer(minLength: 4)
                 if let onReset {
@@ -536,7 +575,7 @@ struct FieldGroup<Accessory: View, Content: View>: View {
                     .font(Theme.subsectionHeader)
                     .foregroundStyle(.secondary)
                 if let help {
-                    HelpInfoIcon(help)
+                    HelpInfoIcon(help, visible: hovered)
                 }
                 Spacer(minLength: 4)
                 if let onReset {
@@ -593,7 +632,7 @@ struct InstrumentSlider: View {
                     .font(Theme.label)
                     .foregroundStyle(.primary)
                 if let help {
-                    HelpInfoIcon(help)
+                    HelpInfoIcon(help, visible: hovered)
                 }
                 Spacer(minLength: 4)
                 if let defaultValue {

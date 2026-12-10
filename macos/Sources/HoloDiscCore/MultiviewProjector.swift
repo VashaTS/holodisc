@@ -623,6 +623,10 @@ public enum MultiviewProjector {
         let elevation = project.lightElevationDeg * .pi / 180
         let azimuth = project.lightAzimuthDeg * .pi / 180
         let light = simd_normalize(SIMD3(cos(elevation) * cos(azimuth), cos(elevation) * sin(azimuth), sin(elevation)))
+        // Soft studio fill light from the opposite horizontal side and higher elevation so extreme
+        // side-lighting never starves one half of the 8 stereo views into 1-bit shadow speckles,
+        // while recessed creases and undercuts still stay crisp and dark.
+        let fillLight = simd_normalize(SIMD3(-0.65 * light.x, 0.35 * max(0.25, abs(light.y)), max(0.70, light.z + 0.35)))
         let layerKinds: [LayerKind] = meshes.indices.map { li in
             li < project.layers.count ? project.layers[li].kind : .model3D
         }
@@ -758,6 +762,7 @@ public enum MultiviewProjector {
                         halfVec = simd_normalize(light + viewDir)
                     }
                     let ndotl = max(0.0, simd_dot(n, light))
+                    let ndotFill = max(0.0, simd_dot(n, fillLight))
                     let ndotv = max(0.0, simd_dot(n, viewDir))
                     let ndoth = max(0.0, simd_dot(n, halfVec))
                     // Cook-Torrance / GGX microfacet specular distribution (roughness ~ 0.53).
@@ -769,13 +774,14 @@ public enum MultiviewProjector {
                     // Grazing Fresnel rim boost for unmistakable 3D silhouette & strut edges on dark BD-R media.
                     let fresnel = pow(1.0 - ndotv, 2.5)
                     let diffuse = pow(ndotl, 0.85)
+                    let fillDiffuse = pow(ndotFill, 1.15)
                     let lit: Float
                     if isText {
                         lit = Float(min(1.0, max(0.42, 0.46 + 0.34 * diffuse + 0.20 * ggxSpec + 0.22 * fresnel)))
                     } else {
-                        // Crisp 0.02 shadow floor lets deeply recessed creases (eyes, mouth, undercuts)
-                        // cross into true deep-UV dark field while bright surfaces stay punchy at 0.70–1.0.
-                        lit = Float(min(1.0, max(0.02, 0.02 + 0.68 * diffuse + 0.34 * ggxSpec + 0.30 * fresnel)))
+                        // Crisp 0.02 shadow floor keeps recessed creases dark while the soft opposing
+                        // fill prevents side-lit faces/sculpts from collapsing into 1-bit shadow noise.
+                        lit = Float(min(1.0, max(0.02, 0.02 + 0.56 * diffuse + 0.24 * fillDiffuse + 0.32 * ggxSpec + 0.28 * fresnel)))
                     }
 
                     let invArea = 1.0 / area

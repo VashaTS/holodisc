@@ -816,7 +816,7 @@ struct MixtapeStageBar: View {
                 HStack(spacing: 6) {
                     Image(systemName: "folder.badge.plus")
                         .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(Theme.media)
+                        .foregroundStyle(Theme.accent)
                     Text(count == 0
                          ? "Add Disc Files…"
                          : "\(count) file\(count == 1 ? "" : "s") · \(formatBytes(model.project.mediaBytes))")

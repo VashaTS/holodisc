@@ -1,4 +1,5 @@
 import AppKit
+import CosmoFeedbackCore
 import HoloDiscCore
 import Observation
 import SwiftUI
@@ -263,6 +264,9 @@ final class StudioModel {
     var showDepthSheet = false
     var showZoetropeSheet = false
     var showOnboardingSheet = false
+    var showFeedbackSheet = false
+    var splatPrepSession: SplatPrepSession?
+    let feedbackConfiguration = FeedbackConfiguration(appId: .holodisc)
     var showInspector = true
     var cameraAxisLock: CameraAxisLock = .free
     var columnVisibility: NavigationSplitViewVisibility = .all
@@ -587,10 +591,22 @@ final class StudioModel {
     /// removes external files from Open Recent without deleting the user's file).
     func removeSavedProjectFromHome(_ entry: SavedProjectSummary) {
         let store = session.store
+        if session.isOpen(entry.url) {
+            autosaveTask?.cancel()
+            var fresh = DiscProject.starter()
+            fresh.discSpan = .full
+            fresh.spiralShearTrimDeg = SpiralCalibrationStore.shearTrimDeg(for: fresh.mediaPreset)
+            session.adoptNew()
+            show(fresh)
+        }
         recentProjects = store.removeRecent(entry.url)
         let managedPrefix = store.projectsDirectory.standardizedFileURL.path
-        if entry.url.standardizedFileURL.path.hasPrefix(managedPrefix), !session.isOpen(entry.url) {
-            try? FileManager.default.trashItem(at: entry.url, resultingItemURL: nil)
+        if entry.url.standardizedFileURL.path.hasPrefix(managedPrefix) {
+            do {
+                try FileManager.default.trashItem(at: entry.url, resultingItemURL: nil)
+            } catch {
+                try? FileManager.default.removeItem(at: entry.url)
+            }
         }
         savedProjects = store.savedProjects()
     }
@@ -1539,27 +1555,111 @@ final class StudioModel {
     func importModel(_ url: URL, includeOnDisc: Bool = false, name: String? = nil, centerpiece: Bool = false) {
         let name = name ?? url.deletingPathExtension().lastPathComponent
         let token = documentToken
-        let quickSplat = url.pathExtension.lowercased() == "splat"
-        status = quickSplat ? "Sculpting Gaussian splat \(url.lastPathComponent)…" : "Importing \(url.lastPathComponent)…"
+        let ext = url.pathExtension.lowercased()
+        let needsPrep = (ext == "ply" || ext == "splat")
+        status = needsPrep ? "Loading \(url.lastPathComponent) for prep…" : "Importing \(url.lastPathComponent)…"
         Task {
             do {
-                let (mesh, isSplat) = try await Task.detached(priority: .userInitiated) {
-                    let splat = GaussianSplatImporter.isGaussianSplatFile(url)
-                    let loaded = try ModelImporter.load(url)
-                    return (loaded, splat)
+                if needsPrep {
+                    let prepSource: SplatPrepSession.Source = try await Task.detached(priority: .userInitiated) {
+                        if GaussianSplatImporter.isGaussianSplatFile(url) {
+                            let raw = try GaussianSplatImporter.loadSplats(url, minOpacity: 0.05)
+                            return .splats(
+                                url: url,
+                                name: name,
+                                rawSplats: raw,
+                                includeOnDisc: includeOnDisc,
+                                centerpiece: centerpiece
+                            )
+                        } else {
+                            let loaded = try ModelImporter.load(url)
+                            return .mesh(
+                                name: name,
+                                mesh: loaded,
+                                existingLayerID: nil,
+                                sourceURL: url,
+                                includeOnDisc: includeOnDisc,
+                                centerpiece: centerpiece
+                            )
+                        }
+                    }.value
+                    guard documentToken == token else { return }
+                    showHome = false
+                    status = nil
+                    splatPrepSession = SplatPrepSession(source: prepSource)
+                    return
+                }
+
+                let loaded = try await Task.detached(priority: .userInitiated) {
+                    try ModelImporter.load(url)
                 }.value
                 guard documentToken == token else { return }
-                add(DiscLayer(name: name, content: .model3D(mesh), radiusMm: 41,
-                              angleDeg: centerpiece ? 270 : nextAngle, scale: centerpiece ? 13 : 10, depthScale: 0.7))
-                if includeOnDisc { addMedia([url], crate: .threeD) }
-                status = isSplat
-                    ? "Imported Gaussian splat · \(url.lastPathComponent) · \(mesh.triangleCount) triangles"
-                    : "Imported \(url.lastPathComponent) · \(mesh.triangleCount) triangles"
+                finishPreparedModelImport(
+                    mesh: loaded,
+                    name: name,
+                    sourceURL: url,
+                    includeOnDisc: includeOnDisc,
+                    centerpiece: centerpiece,
+                    isSplat: false
+                )
             } catch {
                 guard documentToken == token else { return }
                 fail(error)
             }
         }
+    }
+
+    func finishPreparedModelImport(
+        mesh: TriangleMesh,
+        name: String,
+        sourceURL: URL?,
+        includeOnDisc: Bool,
+        centerpiece: Bool,
+        isSplat: Bool
+    ) {
+        add(DiscLayer(
+            name: name,
+            content: .model3D(mesh),
+            radiusMm: 41,
+            angleDeg: centerpiece ? 270 : nextAngle,
+            scale: centerpiece ? 13 : 10,
+            depthScale: 0.7
+        ))
+        if includeOnDisc, let sourceURL { addMedia([sourceURL], crate: .threeD) }
+        let fileLabel = sourceURL?.lastPathComponent ?? name
+        status = isSplat
+            ? "Imported Gaussian splat · \(fileLabel) · \(mesh.triangleCount) triangles"
+            : "Imported \(fileLabel) · \(mesh.triangleCount) triangles"
+    }
+
+    func openMeshPrep(for layerID: UUID) {
+        guard let layer = project.layers.first(where: { $0.id == layerID }),
+              case .model3D(let mesh) = layer.content else { return }
+        // Bake any existing inspector Euler angles into the starting mesh so the prep preview matches the canvas.
+        let starting = mesh.cropped(
+            yawDeg: layer.yaw3DDeg,
+            pitchDeg: layer.pitch3DDeg,
+            rollDeg: layer.roll3DDeg,
+            crop: SplatCropBox()
+        )
+        splatPrepSession = SplatPrepSession(source: .mesh(
+            name: layer.name,
+            mesh: starting.isEmpty ? mesh : starting,
+            existingLayerID: layer.id,
+            sourceURL: nil,
+            includeOnDisc: false,
+            centerpiece: false
+        ))
+    }
+
+    func applyPreparedMeshTrim(_ trimmed: TriangleMesh, to layerID: UUID) {
+        guard let idx = project.layers.firstIndex(where: { $0.id == layerID }) else { return }
+        checkpoint()
+        project.layers[idx].content = .model3D(trimmed)
+        project.layers[idx].yaw3DDeg = 0
+        project.layers[idx].pitch3DDeg = 0
+        project.layers[idx].roll3DDeg = 0
+        status = "Trimmed \(project.layers[idx].name) · \(trimmed.triangleCount) triangles"
     }
 
     func importDesign(_ url: URL) {

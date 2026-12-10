@@ -306,6 +306,7 @@ struct DepthHologramSheet: View {
                 .controlSize(.small)
                 .frame(width: 210)
             }
+            .helpHoverContainer()
 
             if !isNB3 {
                 HStack(spacing: 10) {
@@ -353,6 +354,7 @@ struct DepthHologramSheet: View {
                 .controlSize(.small)
                 .frame(width: 210)
             }
+            .helpHoverContainer()
 
             if studio.framing == .subject {
                 Toggle("Dark studio backdrop for cleaner cutouts", isOn: bindable.hologramFraming)
