@@ -2219,7 +2219,7 @@ struct DepthPro2EngineTests {
 
         #expect(DepthPro2Variant.base.remoteFiles.map(\.path)
             == ["Manifest.json", "Data/com.apple.CoreML/model.mlmodel", "Data/com.apple.CoreML/weights/weight.bin"])
-        let root = "https://huggingface.co/apple/coreml-depth-anything-v2-small/resolve/main"
+        let root = DepthPro2Variant.repositoryURL.absoluteString
         #expect(DepthPro2Variant.base.remoteFiles.map(\.url.absoluteString) == [
             "\(root)/DepthAnythingV2SmallF16.mlpackage/Manifest.json",
             "\(root)/DepthAnythingV2SmallF16.mlpackage/Data/com.apple.CoreML/model.mlmodel",
@@ -2366,7 +2366,7 @@ struct DepthPro2EngineTests {
         #expect(try Data(contentsOf: data.appending(path: "weights/weight.bin")) == package.weights)
         #expect(!engine.isReady(.small))
 
-        let root = "https://huggingface.co/apple/coreml-depth-anything-v2-small/resolve/main/DepthAnythingV2SmallF16P6.mlpackage"
+        let root = "\(DepthPro2Variant.repositoryURL.absoluteString)/DepthAnythingV2SmallF16P6.mlpackage"
         #expect(MockURLProtocol.requests(id).map { $0.url?.absoluteString } == [
             "\(root)/Manifest.json", "\(root)/Data/com.apple.CoreML/model.mlmodel",
             "\(root)/Data/com.apple.CoreML/weights/weight.bin",

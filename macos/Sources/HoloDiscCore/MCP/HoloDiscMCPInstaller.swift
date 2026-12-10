@@ -171,6 +171,9 @@ public struct HoloDiscMCPInstaller: Sendable {
     /// Connects a client in one click by atomically upserting `holodisc` into its
     /// native MCP configuration file without disturbing other servers or settings.
     public func connect(_ target: MCPClientTarget, readOnly: Bool = false) throws {
+        guard isBinaryAvailable() else {
+            throw MCPInstallerError.binaryNotFound
+        }
         let command = resolvedBinaryPath()
         let args = readOnly ? ["--read-only"] : []
         let url = target.configURL(homeDirectory: homeDirectory)
@@ -257,7 +260,7 @@ public struct HoloDiscMCPInstaller: Sendable {
                 ]
             ]
         ]
-        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
+        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
               let text = String(data: data, encoding: .utf8) else {
             return "{}"
         }
@@ -267,7 +270,13 @@ public struct HoloDiscMCPInstaller: Sendable {
     /// Copyable Claude Code CLI command (`claude mcp add ...`).
     public func claudeCodeCommand(readOnly: Bool = false) -> String {
         let path = resolvedBinaryPath()
-        let quoted = path.contains(" ") ? "\"\(path)\"" : path
+        let safePattern = #"^[A-Za-z0-9_./:-]+$"#
+        let quoted: String
+        if path.range(of: safePattern, options: .regularExpression) != nil {
+            quoted = path
+        } else {
+            quoted = "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        }
         let tail = readOnly ? " --read-only" : ""
         return "claude mcp add --transport stdio --scope user \(Self.serverKey) -- \(quoted)\(tail)"
     }
@@ -314,7 +323,7 @@ public struct HoloDiscMCPInstaller: Sendable {
                     "platforms": ["darwin"],
                 ],
             ]
-            let manifestData = try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys])
+            let manifestData = try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
             try manifestData.write(to: staging.appending(path: "manifest.json"), options: .atomic)
 
             if fm.fileExists(atPath: destinationURL.path) {
@@ -372,7 +381,7 @@ public struct HoloDiscMCPInstaller: Sendable {
         ]
         root["mcpServers"] = servers
 
-        let encoded = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        let encoded = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         try writeAtomically(encoded, to: url)
     }
 
@@ -385,14 +394,23 @@ public struct HoloDiscMCPInstaller: Sendable {
         }
         guard servers.removeValue(forKey: Self.serverKey) != nil else { return }
         root["mcpServers"] = servers
-        let encoded = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        let encoded = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         try writeAtomically(encoded, to: url)
     }
 
     private func upsertCodexTOML(at url: URL, command: String, args: [String]) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let existing = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        let existing: String
+        if fm.fileExists(atPath: url.path) {
+            do {
+                existing = try String(contentsOf: url, encoding: .utf8)
+            } catch {
+                throw MCPInstallerError.invalidExistingConfig("Could not read \(url.lastPathComponent): \(error.localizedDescription)")
+            }
+        } else {
+            existing = ""
+        }
         let stripped = stripTOMLSection(named: "mcp_servers.\(Self.serverKey)", from: existing)
         let escapedCmd = tomlEscape(command)
         let argsList = args.map { "\"\(tomlEscape($0))\"" }.joined(separator: ", ")
@@ -407,7 +425,12 @@ public struct HoloDiscMCPInstaller: Sendable {
     }
 
     private func removeCodexTOML(at url: URL) throws {
-        let existing = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        let existing: String
+        do {
+            existing = try String(contentsOf: url, encoding: .utf8)
+        } catch {
+            throw MCPInstallerError.invalidExistingConfig("Could not read \(url.lastPathComponent): \(error.localizedDescription)")
+        }
         let stripped = stripTOMLSection(named: "mcp_servers.\(Self.serverKey)", from: existing)
         let trimmed = stripped.trimmingCharacters(in: .whitespacesAndNewlines)
         let updated = trimmed.isEmpty ? "" : trimmed + "\n"
@@ -416,12 +439,13 @@ public struct HoloDiscMCPInstaller: Sendable {
 
     private func stripTOMLSection(named sectionName: String, from text: String) -> String {
         let targetHeader = "[\(sectionName)]"
+        let targetPrefix = "[\(sectionName)."
         var out: [String] = []
         var skipping = false
         for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let trimmed = stripTOMLComment(String(line)).trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") {
-                if trimmed == targetHeader {
+                if trimmed == targetHeader || trimmed.hasPrefix(targetPrefix) {
                     skipping = true
                     continue
                 } else {
@@ -435,6 +459,30 @@ public struct HoloDiscMCPInstaller: Sendable {
         return out.joined(separator: "\n")
     }
 
+    private func stripTOMLComment(_ line: String) -> String {
+        var inDouble = false
+        var inSingle = false
+        var escaped = false
+        for (idx, ch) in line.enumerated() {
+            if escaped {
+                escaped = false
+                continue
+            }
+            if ch == "\\" && inDouble {
+                escaped = true
+                continue
+            }
+            if ch == "\"" && !inSingle {
+                inDouble.toggle()
+            } else if ch == "'" && !inDouble {
+                inSingle.toggle()
+            } else if ch == "#" && !inDouble && !inSingle {
+                return String(line.prefix(idx))
+            }
+        }
+        return line
+    }
+
     private func tomlEscape(_ value: String) -> String {
         value
             .replacingOccurrences(of: "\\", with: "\\\\")
@@ -442,12 +490,16 @@ public struct HoloDiscMCPInstaller: Sendable {
     }
 
     private func writeAtomically(_ data: Data, to url: URL) throws {
+        let fm = FileManager.default
+        let existingMode: Int? = (try? fm.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)?.intValue
+        let targetMode = existingMode ?? 0o600
         let tmp = url.deletingLastPathComponent().appending(path: ".\(url.lastPathComponent).tmp.\(UUID().uuidString)")
         do {
             try data.write(to: tmp, options: .atomic)
-            _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
+            try fm.setAttributes([.posixPermissions: targetMode], ofItemAtPath: tmp.path)
+            _ = try fm.replaceItemAt(url, withItemAt: tmp)
         } catch {
-            try? FileManager.default.removeItem(at: tmp)
+            try? fm.removeItem(at: tmp)
             throw MCPInstallerError.writeFailed(error.localizedDescription)
         }
     }

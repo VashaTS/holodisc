@@ -181,23 +181,27 @@ struct SplatImportPrepSheet: View {
     }
 
     var body: some View {
+        let keptCount = keptSampleCount
         VStack(spacing: 0) {
             headerBar
             Divider().opacity(0.45)
 
             HStack(spacing: 16) {
-                previewColumn
+                previewColumn(keptCount: keptCount)
                 controlsColumn
                     .frame(width: 296)
             }
             .padding(16)
 
             Divider().opacity(0.45)
-            footerBar
+            footerBar(keptCount: keptCount)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
         }
         .frame(width: 820, height: 572)
+        .onChange(of: activeTool) { _, tool in
+            if tool != .brush { pointerLocation = nil }
+        }
         .task(id: session.id) {
             let source = session.source
             let result = await Task.detached(priority: .userInitiated) {
@@ -238,7 +242,7 @@ struct SplatImportPrepSheet: View {
 
     // MARK: - Left Interactive 3D Preview
 
-    private var previewColumn: some View {
+    private func previewColumn(keptCount: Int) -> some View {
         VStack(spacing: 10) {
             // Top interactive viewport tool bar: Orbit View, Rotate Model, Marquee, Brush + Undo
             HStack(spacing: 8) {
@@ -330,6 +334,10 @@ struct SplatImportPrepSheet: View {
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .onContinuousHover { phase in
+                        guard activeTool == .brush else {
+                            if pointerLocation != nil { pointerLocation = nil }
+                            return
+                        }
                         switch phase {
                         case .active(let loc): pointerLocation = loc
                         case .ended: pointerLocation = nil
@@ -338,7 +346,7 @@ struct SplatImportPrepSheet: View {
                     .gesture(
                         DragGesture(minimumDistance: 0)
                             .onChanged { value in
-                                pointerLocation = value.location
+                                if activeTool == .brush { pointerLocation = value.location }
                                 handleCanvasDragChanged(value, in: size)
                             }
                             .onEnded { value in
@@ -348,7 +356,7 @@ struct SplatImportPrepSheet: View {
 
                     // Subtle bottom-left status readout
                     HStack(spacing: 8) {
-                        let frac = samples.isEmpty ? 0 : Double(keptSampleCount) / Double(samples.count)
+                        let frac = samples.isEmpty ? 0 : Double(keptCount) / Double(samples.count)
                         let estKept = Int((Double(totalPointCount) * frac).rounded())
                         let hint: String = switch activeTool {
                         case .orbitView: "Drag to orbit view"
@@ -652,7 +660,7 @@ struct SplatImportPrepSheet: View {
 
     // MARK: - Footer
 
-    private var footerBar: some View {
+    private func footerBar(keptCount: Int) -> some View {
         HStack(spacing: 10) {
             Button("Reset All") {
                 HapticManager.shared.detent()
@@ -694,7 +702,7 @@ struct SplatImportPrepSheet: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(Theme.accent)
-            .disabled(isApplying || keptSampleCount == 0)
+            .disabled(isApplying || keptCount == 0)
             .keyboardShortcut(.defaultAction)
         }
     }
@@ -705,19 +713,9 @@ struct SplatImportPrepSheet: View {
         switch source {
         case .splats(_, _, let raw, _, _):
             let total = raw.count
-            guard !raw.isEmpty else { return ([], 0) }
-            let xs = raw.map(\.position.x).sorted()
-            let ys = raw.map(\.position.y).sorted()
-            let zs = raw.map(\.position.z).sorted()
-            let lo = Int(Float(raw.count - 1) * 0.025)
-            let hi = max(lo, Int(Float(raw.count - 1) * 0.975))
-            let minB = SIMD3<Float>(xs[lo], ys[lo], zs[lo])
-            let maxB = SIMD3<Float>(xs[hi], ys[hi], zs[hi])
-            let center = (minB + maxB) * 0.5
-            let ext = maxB - minB
-            let half = max(1e-4, max(ext.x, max(ext.y, ext.z)) * 0.5)
-            let invHalf = 1.0 / half
-
+            guard let frame = GaussianSplatImporter.normalizationFrame(for: raw, outlierTrimFraction: 0.025) else {
+                return ([], 0)
+            }
             let maxPreview = 9_000
             let step = max(1, raw.count / maxPreview)
             var out: [PrepPreviewSample] = []
@@ -725,8 +723,11 @@ struct SplatImportPrepSheet: View {
             var i = 0
             while i < raw.count {
                 let s = raw[i]
-                let np = (s.position - center) * invHalf
-                if abs(np.x) <= 1.35 && abs(np.y) <= 1.35 && abs(np.z) <= 1.35 {
+                let p = s.position
+                if p.x >= frame.clipMin.x && p.x <= frame.clipMax.x
+                    && p.y >= frame.clipMin.y && p.y <= frame.clipMax.y
+                    && p.z >= frame.clipMin.z && p.z <= frame.clipMax.z {
+                    let np = (p - frame.center) * frame.invHalf
                     out.append(PrepPreviewSample(position: np, luminance: s.luminance, opacity: s.opacity))
                 }
                 i += step

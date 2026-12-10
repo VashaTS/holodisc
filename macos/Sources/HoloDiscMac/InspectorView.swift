@@ -396,11 +396,16 @@ struct DesignInspector: View {
                 )
             }
             if isCover {
+                let layerID = layer.wrappedValue.id
                 CoverPanPad(
-                    offsetX: layer.coverOffsetXMm,
-                    offsetY: layer.coverOffsetYMm,
+                    offsetX: layer.wrappedValue.coverOffsetXMm,
+                    offsetY: layer.wrappedValue.coverOffsetYMm,
                     range: DiscLayer.coverOffsetRange,
-                    snapEnabled: model.snapEnabled
+                    snapEnabled: model.snapEnabled,
+                    onPanStart: { model.checkpoint() },
+                    onPan: { nx, ny in model.setCoverOffset(layerID: layerID, x: nx, y: ny, debounce: true) },
+                    onPanEnd: { model.commitCoverPan() },
+                    onReset: { model.resetCoverOffset(layerID: layerID) }
                 )
                 InstrumentSlider(
                     label: "Offset X",
@@ -1985,12 +1990,17 @@ private struct CountPresetPill: View {
 /// Interactive circular 2D pan pad for Full Disc (`.cover`) placement: drag to pan
 /// the artwork across the disc in X/Y mm, double-click or click the hover reset icon to recenter.
 private struct CoverPanPad: View {
-    @Binding var offsetX: Double
-    @Binding var offsetY: Double
+    let offsetX: Double
+    let offsetY: Double
     let range: ClosedRange<Double>
     let snapEnabled: Bool
+    let onPanStart: () -> Void
+    let onPan: (Double, Double) -> Void
+    let onPanEnd: () -> Void
+    let onReset: () -> Void
 
     @State private var hovered = false
+    @State private var isDragging = false
 
     private var isCentered: Bool {
         abs(offsetX) < 0.05 && abs(offsetY) < 0.05
@@ -2009,8 +2019,7 @@ private struct CoverPanPad: View {
                 if !isCentered && hovered {
                     Button {
                         HapticManager.shared.detent()
-                        offsetX = 0
-                        offsetY = 0
+                        onReset()
                     } label: {
                         Image(systemName: "arrow.counterclockwise")
                             .font(.system(size: 10, weight: .semibold))
@@ -2074,8 +2083,12 @@ private struct CoverPanPad: View {
                 }
                 .contentShape(Rectangle())
                 .gesture(
-                    DragGesture(minimumDistance: 0)
+                    DragGesture(minimumDistance: 2)
                         .onChanged { value in
+                            if !isDragging {
+                                isDragging = true
+                                onPanStart()
+                            }
                             let cx = geo.size.width * 0.5
                             let cy = geo.size.height * 0.5
                             let span = max(1, radius - 10)
@@ -2092,14 +2105,18 @@ private struct CoverPanPad: View {
                                     HapticManager.shared.alignment(throttled: true)
                                 }
                             }
-                            offsetX = nx
-                            offsetY = ny
+                            onPan(nx, ny)
+                        }
+                        .onEnded { _ in
+                            if isDragging {
+                                isDragging = false
+                                onPanEnd()
+                            }
                         }
                 )
                 .onTapGesture(count: 2) {
                     HapticManager.shared.detent()
-                    offsetX = 0
-                    offsetY = 0
+                    onReset()
                 }
             }
             .frame(height: 112)

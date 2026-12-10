@@ -462,6 +462,7 @@ public struct AgentSubscriptionManager: Sendable {
         "MESHY_API_KEY",
         "OPENAI_API_KEY",
         "ANTHROPIC_API_KEY",
+        "ANTIGRAVITY_API_KEY",
     ]
 
     /// Enriched environment passed to child CLIs so Node/Homebrew/Antigravity helpers resolve cleanly

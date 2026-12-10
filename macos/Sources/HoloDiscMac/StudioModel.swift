@@ -1,5 +1,7 @@
 import AppKit
+#if HOLODISC_MONOREPO_FEEDBACK
 import CosmoFeedbackCore
+#endif
 import HoloDiscCore
 import Observation
 import SwiftUI
@@ -265,8 +267,39 @@ final class StudioModel {
     var showZoetropeSheet = false
     var showOnboardingSheet = false
     var showFeedbackSheet = false
-    var splatPrepSession: SplatPrepSession?
+    var splatPrepSession: SplatPrepSession? {
+        didSet {
+            if splatPrepSession == nil, !pendingSplatPrepSessions.isEmpty {
+                let next = pendingSplatPrepSessions.removeFirst()
+                Task { @MainActor in
+                    if self.splatPrepSession == nil {
+                        self.splatPrepSession = next
+                    }
+                }
+            }
+        }
+    }
+    @ObservationIgnored private var pendingSplatPrepSessions: [SplatPrepSession] = []
+    @ObservationIgnored private var sessionOwnsAutosave = true
+    #if HOLODISC_MONOREPO_FEEDBACK
     let feedbackConfiguration = FeedbackConfiguration(appId: .holodisc)
+    #endif
+
+    func openFeedback() {
+        #if HOLODISC_MONOREPO_FEEDBACK
+        showFeedbackSheet = true
+        #else
+        NSWorkspace.shared.open(HoloDiscLinks.issues)
+        #endif
+    }
+
+    private func enqueueSplatPrepSession(_ prep: SplatPrepSession) {
+        if splatPrepSession == nil {
+            splatPrepSession = prep
+        } else {
+            pendingSplatPrepSessions.append(prep)
+        }
+    }
     var showInspector = true
     var cameraAxisLock: CameraAxisLock = .free
     var columnVisibility: NavigationSplitViewVisibility = .all
@@ -591,7 +624,7 @@ final class StudioModel {
 
     /// Open a saved project entry from the Home menu (resumes instantly if already loaded).
     func openSavedProject(_ entry: SavedProjectSummary) {
-        if entry.isAutosave && currentDocumentURL == nil {
+        if entry.isAutosave && currentDocumentURL == nil && sessionOwnsAutosave {
             showHome = false
             return
         }
@@ -605,18 +638,22 @@ final class StudioModel {
     /// Remove a saved project entry from the Home menu (moves managed app-support copies to Trash;
     /// removes external files from Open Recent without deleting the user's file).
     func removeSavedProjectFromHome(_ entry: SavedProjectSummary) {
+        guard documentActionsAllowed() else { return }
         let store = session.store
-        if session.isOpen(entry.url) {
+        if session.isOpen(entry.url) || (entry.isAutosave && currentDocumentURL == nil && sessionOwnsAutosave) {
             autosaveTask?.cancel()
             var fresh = DiscProject.starter()
             fresh.discSpan = .full
             fresh.spiralShearTrimDeg = SpiralCalibrationStore.shearTrimDeg(for: fresh.mediaPreset)
             session.adoptNew()
+            // Do not claim an on-disk Autosave.holodisc belongs to this fresh blank session until saved.
+            sessionOwnsAutosave = entry.isAutosave
             show(fresh)
         }
         recentProjects = store.removeRecent(entry.url)
         let managedPrefix = store.projectsDirectory.standardizedFileURL.path
-        if entry.url.standardizedFileURL.path.hasPrefix(managedPrefix) {
+        let targetPath = entry.url.standardizedFileURL.path
+        if targetPath.hasPrefix(managedPrefix + "/") {
             do {
                 try FileManager.default.trashItem(at: entry.url, resultingItemURL: nil)
             } catch {
@@ -1620,7 +1657,7 @@ final class StudioModel {
                     guard documentToken == token else { return }
                     showHome = false
                     status = nil
-                    splatPrepSession = SplatPrepSession(source: prepSource)
+                    enqueueSplatPrepSession(SplatPrepSession(source: prepSource))
                     return
                 }
 
@@ -1676,14 +1713,39 @@ final class StudioModel {
             rollDeg: layer.roll3DDeg,
             crop: SplatCropBox()
         )
-        splatPrepSession = SplatPrepSession(source: .mesh(
+        enqueueSplatPrepSession(SplatPrepSession(source: .mesh(
             name: layer.name,
             mesh: starting.isEmpty ? mesh : starting,
             existingLayerID: layer.id,
             sourceURL: nil,
             includeOnDisc: false,
             centerpiece: false
-        ))
+        )))
+    }
+
+    func setCoverOffset(layerID: UUID, x: Double, y: Double, debounce: Bool) {
+        guard let idx = project.layers.firstIndex(where: { $0.id == layerID }) else { return }
+        let cx = DiscLayer.clampCoverOffset(x)
+        let cy = DiscLayer.clampCoverOffset(y)
+        mutateProject(debounce: debounce, deferAutosave: debounce) {
+            $0.layers[idx].coverOffsetXMm = cx
+            $0.layers[idx].coverOffsetYMm = cy
+        }
+    }
+
+    func commitCoverPan() {
+        scheduleAutosave()
+        scheduleRecompute(debounce: false)
+    }
+
+    func resetCoverOffset(layerID: UUID) {
+        guard let idx = project.layers.firstIndex(where: { $0.id == layerID }) else { return }
+        guard abs(project.layers[idx].coverOffsetXMm) > 1e-6 || abs(project.layers[idx].coverOffsetYMm) > 1e-6 else { return }
+        checkpoint()
+        mutateProject {
+            $0.layers[idx].coverOffsetXMm = 0
+            $0.layers[idx].coverOffsetYMm = 0
+        }
     }
 
     func applyPreparedMeshTrim(_ trimmed: TriangleMesh, to layerID: UUID) {

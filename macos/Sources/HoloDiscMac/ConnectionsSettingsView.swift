@@ -1,5 +1,4 @@
 import AppKit
-import CosmoFeedbackUI
 import HoloDiscCore
 import SwiftUI
 
@@ -127,6 +126,7 @@ struct ConnectionsSettingsView: View {
             }
             HStack {
                 Button("Connect Agents Guide…") {
+                    bringStudioWindowToFront()
                     model.showOnboardingSheet = true
                 }
                 .controlSize(.small)
@@ -275,7 +275,7 @@ struct ConnectionsSettingsView: View {
                 set: { model.setTrimUnusedOuterMargin($0) }
             ))
             LabeledContent("Recommended Hardware") {
-                Link("holodisc.app/#hardware", destination: URL(string: "https://www.holodisc.app/#hardware")!)
+                Link("holodisc.app/#hardware", destination: HoloDiscLinks.hardwareGuide)
             }
         } header: {
             Text("Optical Drive")
@@ -284,8 +284,8 @@ struct ConnectionsSettingsView: View {
 
     @ViewBuilder
     private var aboutSection: some View {
-        let shortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
-        let buildNumber = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
+        let shortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.1.0"
+        let buildNumber = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "2"
         Section {
             HStack(alignment: .center, spacing: 14) {
                 if let icon = AppIconManager.shared.previewImage(for: AppIconManager.shared.selected, pointSize: 56) {
@@ -348,7 +348,8 @@ struct ConnectionsSettingsView: View {
                 .controlSize(.large)
 
                 Button {
-                    model.showFeedbackSheet = true
+                    bringStudioWindowToFront()
+                    model.openFeedback()
                 } label: {
                     Label("Send Feedback", systemImage: "bubble.left.and.text.bubble.right")
                         .font(.system(size: 13, weight: .medium))
@@ -367,10 +368,10 @@ struct ConnectionsSettingsView: View {
 
         Section {
             LabeledContent("Hardware Guide") {
-                Link("holodisc.app/#hardware", destination: URL(string: "https://www.holodisc.app/#hardware")!)
+                Link("holodisc.app/#hardware", destination: HoloDiscLinks.hardwareGuide)
             }
             LabeledContent("Source Code") {
-                Link("github.com/blosmo/holodisc", destination: URL(string: "https://github.com/blosmo/holodisc")!)
+                Link("github.com/blosmo/holodisc", destination: HoloDiscLinks.sourceRepo)
             }
             LabeledContent("X") {
                 Link("@cosmoscharf", destination: URL(string: "https://x.com/cosmoscharf")!)
@@ -530,4 +531,12 @@ private struct SettingsCategoryTabRow: View {
         .onHover { hovered = $0 }
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
+}
+
+@MainActor
+private func bringStudioWindowToFront() {
+    if let studio = NSApp.windows.first(where: { $0.identifier?.rawValue == "studio" || $0.title == "HoloDisc" }) {
+        studio.makeKeyAndOrderFront(nil)
+    }
+    NSApp.activate(ignoringOtherApps: true)
 }

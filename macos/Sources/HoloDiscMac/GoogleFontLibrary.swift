@@ -162,8 +162,8 @@ final class GoogleFontLibrary {
             do {
                 var req = URLRequest(url: url)
                 req.timeoutInterval = 12
-                req.setValue("HoloDisc/1.0", forHTTPHeaderField: "User-Agent")
-                let (rawData, response) = try await URLSession.shared.data(for: req)
+                req.setValue("HoloDisc/2.0", forHTTPHeaderField: "User-Agent")
+                let (rawData, response) = try await Self.fontSession.data(for: req)
                 guard let http = response as? HTTPURLResponse,
                       (200..<300).contains(http.statusCode),
                       rawData.count <= 16 * 1024 * 1024 else {
@@ -221,7 +221,7 @@ final class GoogleFontLibrary {
                     guard Self.isAllowedFontDownloadURL(remoteURL) else { continue }
                     var req = URLRequest(url: remoteURL)
                     req.timeoutInterval = 15
-                    let (fontData, resp) = try await URLSession.shared.data(for: req)
+                    let (fontData, resp) = try await Self.fontSession.data(for: req)
                     guard let http = resp as? HTTPURLResponse,
                           (200..<300).contains(http.statusCode),
                           !fontData.isEmpty,
@@ -315,8 +315,8 @@ final class GoogleFontLibrary {
             var req = URLRequest(url: cssURL)
             req.timeoutInterval = 12
             // Non-WOFF2 user agent instructs Google Fonts CSS2 to serve direct `.ttf` URLs.
-            req.setValue("HoloDisc/1.0", forHTTPHeaderField: "User-Agent")
-            guard let (data, resp) = try? await URLSession.shared.data(for: req),
+            req.setValue("HoloDisc/2.0", forHTTPHeaderField: "User-Agent")
+            guard let (data, resp) = try? await Self.fontSession.data(for: req),
                   let http = resp as? HTTPURLResponse,
                   (200..<300).contains(http.statusCode),
                   data.count <= 2 * 1024 * 1024,
@@ -327,6 +327,16 @@ final class GoogleFontLibrary {
         }
         return []
     }
+
+    private nonisolated static let fontSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.urlCache = nil
+        cfg.httpCookieStorage = nil
+        cfg.httpShouldSetCookies = false
+        cfg.timeoutIntervalForRequest = 15
+        cfg.timeoutIntervalForResource = 30
+        return URLSession(configuration: cfg, delegate: GoogleFontsRedirectGuard.shared, delegateQueue: nil)
+    }()
 
     private nonisolated static func isAllowedFontDownloadURL(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "https",
@@ -726,5 +736,31 @@ private struct FontRowButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
+    }
+}
+
+private final class GoogleFontsRedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
+    static let shared = GoogleFontsRedirectGuard()
+    private static let allowedHosts: Set<String> = [
+        "fonts.google.com",
+        "fonts.googleapis.com",
+        "fonts.gstatic.com",
+    ]
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        if let url = request.url,
+           url.scheme?.lowercased() == "https",
+           let host = url.host?.lowercased(),
+           Self.allowedHosts.contains(host) {
+            completionHandler(request)
+        } else {
+            completionHandler(nil)
+        }
     }
 }

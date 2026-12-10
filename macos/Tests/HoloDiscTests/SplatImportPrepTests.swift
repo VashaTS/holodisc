@@ -161,6 +161,54 @@ struct SplatImportPrepTests {
         #expect(croppedMesh.triangleCount < normTwoCubes.triangleCount)
     }
 
+    @Test("Opacity Cut keeps the shared normalization frame locked and throws cleanly when all splats are filtered out")
+    func opacityCutLocksNormalizationFrameAndThrowsWhenEmpty() throws {
+        var splats: [GaussianSplatPoint] = []
+        // Core subject at x = 0 with high opacity
+        for i in 0..<8 {
+            splats.append(GaussianSplatPoint(
+                position: SIMD3(Float(i) * 0.02, 0.0, 0.0),
+                scale: SIMD3(repeating: 0.04),
+                opacity: 0.8,
+                luminance: 0.9
+            ))
+        }
+        // Low-opacity floaters spread wide on the right
+        for i in 0..<4 {
+            splats.append(GaussianSplatPoint(
+                position: SIMD3(1.5 + Float(i) * 0.1, 0.5, 0.0),
+                scale: SIMD3(repeating: 0.04),
+                opacity: 0.10,
+                luminance: 0.4
+            ))
+        }
+
+        let frame = try #require(GaussianSplatImporter.normalizationFrame(for: splats, outlierTrimFraction: 0))
+        // Subject normalized X stays strictly negative because floaters extend to +1.8
+        let subjectNormX = (0.0 - frame.center.x) * frame.invHalf
+        #expect(subjectNormX < -0.5)
+
+        // With minOpacity: 0.50, crop matching the preview frame's negative-X box must still keep the subject.
+        let kept = try GaussianSplatImporter.buildHologramMesh(
+            from: splats,
+            options: GaussianSplatImportOptions(
+                maxSplats: 100,
+                minOpacity: 0.50,
+                outlierTrimFraction: 0,
+                crop: SplatCropBox(minX: -1.0, maxX: 0.0)
+            )
+        )
+        #expect(kept.triangleCount > 0)
+
+        // When minOpacity rejects every splat, buildHologramMesh throws instead of silently falling back.
+        #expect(throws: Error.self) {
+            _ = try GaussianSplatImporter.buildHologramMesh(
+                from: splats,
+                options: GaussianSplatImportOptions(maxSplats: 100, minOpacity: 0.95, outlierTrimFraction: 0)
+            )
+        }
+    }
+
     @Test("Opposing studio fill prevents extreme side-lighting from collapsing opposite stereo views")
     func sideLightPreservesOppositeStereoViews() {
         var project = DiscProject(title: "SideLitSphere")

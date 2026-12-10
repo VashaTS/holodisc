@@ -14,8 +14,10 @@ public enum DepthPro2Variant: String, CaseIterable, Identifiable, Sendable, Coda
     case base = "DepthAnythingV2SmallF16"
     case large = "DepthAnythingV2SmallF32"
 
-    /// Root of the published Apache-2.0 Core ML files.
-    public static let repositoryURL = URL(string: "https://huggingface.co/apple/coreml-depth-anything-v2-small/resolve/main")!
+    /// Immutable commit SHA of `apple/coreml-depth-anything-v2-small` on Hugging Face.
+    public static let pinnedCommit = "cfef6f6f2a70783dedc0bfae40cecbc2052285d3"
+    /// Root of the published Apache-2.0 Core ML files, pinned to an immutable commit.
+    public static let repositoryURL = URL(string: "https://huggingface.co/apple/coreml-depth-anything-v2-small/resolve/\(pinnedCommit)")!
     /// The three files of every package, relative to the package folder.
     static let filePaths = ["Manifest.json", "Data/com.apple.CoreML/model.mlmodel",
                             "Data/com.apple.CoreML/weights/weight.bin"]
@@ -214,14 +216,23 @@ public actor DepthPro2Engine {
     private var loaded: LoadedModel?
     public private(set) var lastInference: DepthPro2InferenceReport?
 
+    private static let defaultSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.urlCache = nil
+        cfg.httpCookieStorage = nil
+        cfg.httpShouldSetCookies = false
+        return URLSession(configuration: cfg)
+    }()
+
     public init(modelsDirectory: URL = HoloDiscPaths.depthModels,
-                session: URLSession = .shared,
+                session: URLSession? = nil,
                 verifyExpectedFileSizes: Bool? = nil) {
         self.modelsDirectory = modelsDirectory
-        self.session = session
-        // Production `.shared` always enforces exact published Hugging Face byte counts;
+        let resolvedSession = session ?? Self.defaultSession
+        self.session = resolvedSession
+        // Production default session always enforces exact published Hugging Face byte counts;
         // custom mock sessions in unit tests may opt in explicitly.
-        self.verifyExpectedFileSizes = verifyExpectedFileSizes ?? (session === URLSession.shared)
+        self.verifyExpectedFileSizes = verifyExpectedFileSizes ?? (session == nil)
     }
 
     /// `<modelsDirectory>/<packageName>`: the downloaded package, until it is compiled.

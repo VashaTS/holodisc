@@ -147,7 +147,7 @@ public enum HoloDiscMCPAppUI {
               ? (currentData.anaglyphDepthDataUrl || currentData.opticalMultiAngleDataUrl)
               : (currentData.opticalMultiAngleDataUrl || currentData.anaglyphDepthDataUrl);
 
-            if (src) {
+            if (src && typeof src === "string" && src.startsWith("data:image/png;base64,")) {
               stageEl.innerHTML = "";
               const img = document.createElement("img");
               img.src = src;
@@ -181,6 +181,7 @@ public enum HoloDiscMCPAppUI {
           });
 
           window.addEventListener("message", function (event) {
+            if (event.source !== window.parent) return;
             const msg = event.data;
             if (!msg || typeof msg !== "object") return;
             if (msg.method === "ui/notifications/tool-result" && msg.params) {
@@ -198,7 +199,7 @@ public enum HoloDiscMCPAppUI {
               id: 1,
               method: "ui/initialize",
               params: {
-                appInfo: { name: "HoloDisc Optical Preview", version: "1.0.0" },
+                appInfo: { name: "HoloDisc Optical Preview", version: "2.0.0" },
                 appCapabilities: {},
                 protocolVersion: "2026-01-26"
               }

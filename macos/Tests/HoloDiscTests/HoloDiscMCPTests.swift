@@ -221,4 +221,85 @@ struct HoloDiscMCPTests {
         try installer.exportMCPBundle(to: bundleURL)
         #expect(FileManager.default.fileExists(atPath: bundleURL.path))
     }
+
+    @Test("MCP security guards enforce --read-only, path safety, overwrite checks, physical burn opt-in, and TOML hygiene")
+    func securityGuardsAndTOMLHygiene() async throws {
+        let (root, store) = try makeSandbox()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let server = HoloDiscMCPServer(configuration: .init(readOnly: false, allowPhysicalBurn: false, store: store))
+        let roServer = HoloDiscMCPServer(configuration: .init(readOnly: true, allowPhysicalBurn: false, store: store))
+
+        // Seed a project
+        let createResp = try decode(await server.handleLine(#"{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"create_project","arguments":{"title":"SEC_TEST","template":"starter"}}}"#))
+        let projectPath = try #require(((createResp["result"] as? [String: Any])?["structuredContent"] as? [String: Any])?["path"] as? String)
+
+        // 1. Duplicate create_project without overwrite: true is refused
+        let dupResp = try decode(await server.handleLine(#"{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"create_project","arguments":{"title":"SEC_TEST","template":"blank"}}}"#))
+        #expect((dupResp["result"] as? [String: Any])?["isError"] as? Bool == true)
+
+        // 2. render_preview with save_dir is blocked in --read-only mode
+        let roSaveDir = root.appending(path: "ro-preview", directoryHint: .isDirectory).path
+        let roPreviewPayload: [String: Any] = [
+            "jsonrpc": "2.0", "id": 22, "method": "tools/call",
+            "params": ["name": "render_preview", "arguments": ["project_path": projectPath, "save_dir": roSaveDir]],
+        ]
+        let roPreviewLine = String(decoding: try JSONSerialization.data(withJSONObject: roPreviewPayload), as: UTF8.self)
+        let roPreviewResp = try decode(await roServer.handleLine(roPreviewLine))
+        #expect((roPreviewResp["result"] as? [String: Any])?["isError"] as? Bool == true)
+        #expect(!FileManager.default.fileExists(atPath: roSaveDir))
+
+        // 3. export_iso rejects non-.iso paths and sensitive paths
+        let badExtPayload: [String: Any] = [
+            "jsonrpc": "2.0", "id": 23, "method": "tools/call",
+            "params": ["name": "export_iso", "arguments": ["project_path": projectPath, "output_iso_path": root.appending(path: "pwn.zshrc").path]],
+        ]
+        let badExtResp = try decode(await server.handleLine(String(decoding: try JSONSerialization.data(withJSONObject: badExtPayload), as: UTF8.self)))
+        #expect((badExtResp["result"] as? [String: Any])?["isError"] as? Bool == true)
+
+        let sshPayload: [String: Any] = [
+            "jsonrpc": "2.0", "id": 24, "method": "tools/call",
+            "params": ["name": "export_iso", "arguments": ["project_path": projectPath, "output_iso_path": "~/.ssh/test.iso"]],
+        ]
+        let sshResp = try decode(await server.handleLine(String(decoding: try JSONSerialization.data(withJSONObject: sshPayload), as: UTF8.self)))
+        #expect((sshResp["result"] as? [String: Any])?["isError"] as? Bool == true)
+
+        // 4. Physical burn is blocked even with confirm_physical_burn: true unless allowPhysicalBurn is enabled
+        let physPayload: [String: Any] = [
+            "jsonrpc": "2.0", "id": 25, "method": "tools/call",
+            "params": ["name": "burn_disc", "arguments": ["project_path": projectPath, "dry_run": false, "confirm_physical_burn": true]],
+        ]
+        let physResp = try decode(await server.handleLine(String(decoding: try JSONSerialization.data(withJSONObject: physPayload), as: UTF8.self)))
+        #expect((physResp["result"] as? [String: Any])?["isError"] as? Bool == true)
+
+        // 5. Installer preserves 0600 permissions, inline-commented TOML sections, and strips holodisc child sub-tables
+        let fakeBinary = root.appending(path: "holodisc-mcp")
+        try Data("#!/bin/sh\necho ok\n".utf8).write(to: fakeBinary)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeBinary.path)
+
+        let codexURL = MCPClientTarget.codex.configURL(homeDirectory: root)
+        try FileManager.default.createDirectory(at: codexURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("""
+        [mcp_servers.holodisc]
+        command = "/old/holodisc-mcp"
+        args = []
+
+        [mcp_servers.holodisc.env]
+        FOO = "bar"
+
+        [mcp_servers.keep_me] # inline comment must stay intact
+        command = "/bin/echo"
+        args = []
+        """.utf8).write(to: codexURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: codexURL.path)
+
+        let installer = HoloDiscMCPInstaller(homeDirectory: root, executablePathOverride: fakeBinary.path)
+        try installer.disconnect(.codex)
+        let after = try String(contentsOf: codexURL, encoding: .utf8)
+        #expect(!after.contains("[mcp_servers.holodisc]"))
+        #expect(!after.contains("[mcp_servers.holodisc.env]"))
+        #expect(after.contains("[mcp_servers.keep_me] # inline comment must stay intact"))
+        let mode = (try FileManager.default.attributesOfItem(atPath: codexURL.path)[.posixPermissions] as? NSNumber)?.intValue
+        #expect(mode == 0o600)
+    }
 }

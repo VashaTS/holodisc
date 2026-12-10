@@ -14,8 +14,15 @@ enum MediaPathGuard {
         "/.gnupg/",
         "/.kube/",
         "/.config/gh/",
+        "/.config/gcloud/",
+        "/.azure/",
+        "/.docker/config.json",
+        "/.netrc",
+        "/.npmrc",
+        "/.git-credentials",
         "/library/keychains/",
         "/library/application support/holodisc/credentials.json",
+        "/library/application support/cosmofeedback/",
         "/etc/passwd",
         "/etc/shadow",
         "/etc/sudoers",
@@ -24,7 +31,14 @@ enum MediaPathGuard {
 
     static func isSensitivePath(_ path: String) -> Bool {
         let lower = path.lowercased()
-        return forbiddenSegments.contains { lower.contains($0) }
+        if forbiddenSegments.contains(where: { lower.contains($0) }) {
+            return true
+        }
+        let credsPath = HoloDiscPaths.credentialsFile().standardizedFileURL.path.lowercased()
+        if !credsPath.isEmpty && (lower == credsPath || lower.hasPrefix(credsPath + "/")) {
+            return true
+        }
+        return false
     }
 
     static func isSensitiveURL(_ url: URL) -> Bool {
@@ -38,5 +52,12 @@ enum MediaPathGuard {
             .appending(path: url.lastPathComponent)
             .standardizedFileURL.path
         return isSensitivePath(resolvedParent)
+    }
+
+    /// Returns true if the final target path itself is a symbolic link (even a dangling one).
+    static func isSymbolicLink(_ url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        var st = stat()
+        return lstat(url.path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFLNK
     }
 }

@@ -214,6 +214,11 @@ struct MeshySheet: View {
                                 .foregroundStyle(Theme.textFaint)
                                 .lineLimit(1)
                         }
+                        if let pasteFeedback {
+                            Text(pasteFeedback)
+                                .font(Theme.caption)
+                                .foregroundStyle(Theme.warn)
+                        }
                     } else {
                         Spacer(minLength: 0)
                         Image(systemName: "photo.badge.plus")
@@ -418,9 +423,8 @@ struct MeshySheet: View {
         }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("holodisc-meshy-paste", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let stamp = Int(Date().timeIntervalSince1970)
         let safeStem = stem.replacingOccurrences(of: "/", with: "-")
-        let outURL = dir.appendingPathComponent("\(safeStem)-\(stamp).png")
+        let outURL = dir.appendingPathComponent("\(safeStem)-\(UUID().uuidString).png")
         do {
             try pngData.write(to: outURL, options: .atomic)
             return outURL

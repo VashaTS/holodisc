@@ -626,6 +626,47 @@ public enum GaussianSplatImporter {
         return out
     }
 
+    // MARK: - Shared Normalization Frame
+
+    /// Shared robust normalization frame computed from raw splats so live Trim & Straighten
+    /// previews and final `buildHologramMesh` bakes use the exact same `[-1, 1]^3` coordinates
+    /// even when the user adjusts Opacity Cut.
+    public struct NormalizationFrame: Sendable {
+        public let center: SIMD3<Float>
+        public let maxExtent: Float
+        public let invHalf: Float
+        public let clipMin: SIMD3<Float>
+        public let clipMax: SIMD3<Float>
+    }
+
+    public static func normalizationFrame(
+        for rawSplats: [GaussianSplatPoint],
+        outlierTrimFraction: Float = 0.025
+    ) -> NormalizationFrame? {
+        guard !rawSplats.isEmpty else { return nil }
+        let trim = min(0.25, max(0, outlierTrimFraction))
+        let xs = rawSplats.map(\.position.x).sorted()
+        let ys = rawSplats.map(\.position.y).sorted()
+        let zs = rawSplats.map(\.position.z).sorted()
+        let loIdx = Int(Float(rawSplats.count - 1) * trim)
+        let hiIdx = max(loIdx, Int(Float(rawSplats.count - 1) * (1.0 - trim)))
+
+        let minB = SIMD3<Float>(xs[loIdx], ys[loIdx], zs[loIdx])
+        let maxB = SIMD3<Float>(xs[hiIdx], ys[hiIdx], zs[hiIdx])
+        let center = (minB + maxB) * 0.5
+        let extent = maxB - minB
+        let maxExtent = max(1e-4, max(extent.x, max(extent.y, extent.z)))
+        let invHalf = 2.0 / maxExtent
+        let pad = maxExtent * 0.08
+        return NormalizationFrame(
+            center: center,
+            maxExtent: maxExtent,
+            invHalf: invHalf,
+            clipMin: minB - SIMD3(repeating: pad),
+            clipMax: maxB + SIMD3(repeating: pad)
+        )
+    }
+
     // MARK: - Splat Cloud → Printable Hologram Mesh
 
     public static func buildHologramMesh(
@@ -633,27 +674,19 @@ public enum GaussianSplatImporter {
         options: GaussianSplatImportOptions = GaussianSplatImportOptions(),
         sourceName: String = "Gaussian Splat"
     ) throws -> TriangleMesh {
-        let opacityFiltered = rawSplats.filter { $0.opacity >= options.minOpacity }
-        let baseSplats = opacityFiltered.isEmpty ? rawSplats : opacityFiltered
-        guard !baseSplats.isEmpty else { throw ModelImportError.noGeometry(sourceName) }
+        guard let frame = normalizationFrame(for: rawSplats, outlierTrimFraction: options.outlierTrimFraction) else {
+            throw ModelImportError.noGeometry(sourceName)
+        }
+        let baseSplats = rawSplats.filter { $0.opacity >= options.minOpacity }
+        guard !baseSplats.isEmpty else {
+            throw ModelImportError.parse("All splats were filtered out by Opacity Cut in \(sourceName). Lower Opacity Cut and try again.")
+        }
 
-        // 1. Robust percentile bounding box rejects far sky/floater splats that would crush the subject.
-        let xs = baseSplats.map(\.position.x).sorted()
-        let ys = baseSplats.map(\.position.y).sorted()
-        let zs = baseSplats.map(\.position.z).sorted()
-        let loIdx = Int(Float(baseSplats.count - 1) * options.outlierTrimFraction)
-        let hiIdx = max(loIdx, Int(Float(baseSplats.count - 1) * (1.0 - options.outlierTrimFraction)))
-
-        let minB = SIMD3<Float>(xs[loIdx], ys[loIdx], zs[loIdx])
-        let maxB = SIMD3<Float>(xs[hiIdx], ys[hiIdx], zs[hiIdx])
-        let center = (minB + maxB) * 0.5
-        let extent = maxB - minB
-        let maxExtent = max(1e-4, max(extent.x, max(extent.y, extent.z)))
-        let halfExtent = maxExtent * 0.5
-        let invHalf = 1.0 / halfExtent
-        let pad = maxExtent * 0.08
-        let clipMin = minB - SIMD3(repeating: pad)
-        let clipMax = maxB + SIMD3(repeating: pad)
+        let center = frame.center
+        let maxExtent = frame.maxExtent
+        let invHalf = frame.invHalf
+        let clipMin = frame.clipMin
+        let clipMax = frame.clipMax
 
         let hasRotation = abs(options.yawDeg) > 1e-4 || abs(options.pitchDeg) > 1e-4 || abs(options.rollDeg) > 1e-4
         let rotMat = hasRotation

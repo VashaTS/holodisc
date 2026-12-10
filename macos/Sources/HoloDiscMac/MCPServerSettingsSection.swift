@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 /// server in one click.
 struct MCPServerSettingsSection: View {
     @State private var statuses: [MCPClientStatus] = []
-    @State private var readOnlyMode = false
+    @AppStorage("holodisc.mcp.readOnlyMode") private var readOnlyMode = false
     @State private var feedbackMessage: String?
     @State private var errorMessage: String?
 
@@ -51,8 +51,17 @@ struct MCPServerSettingsSection: View {
             Toggle("Read-only mode (--read-only)", isOn: $readOnlyMode)
                 .onChange(of: readOnlyMode) { _, _ in
                     // Re-apply connected configs when switching read-only mode so existing links stay in sync.
+                    errorMessage = nil
+                    var failures: [String] = []
                     for st in statuses where st.isConnected {
-                        try? installer.connect(st.target, readOnly: readOnlyMode)
+                        do {
+                            try installer.connect(st.target, readOnly: readOnlyMode)
+                        } catch {
+                            failures.append("\(st.target.displayName): \(error.localizedDescription)")
+                        }
+                    }
+                    if !failures.isEmpty {
+                        errorMessage = failures.joined(separator: " · ")
                     }
                     refresh()
                 }

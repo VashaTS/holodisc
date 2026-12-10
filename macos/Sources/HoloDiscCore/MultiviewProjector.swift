@@ -793,7 +793,7 @@ public enum MultiviewProjector {
                     } else {
                         // Crisp 0.02 shadow floor keeps recessed creases dark while the soft opposing
                         // fill prevents side-lit faces/sculpts from collapsing into 1-bit shadow noise.
-                        lit = Float(min(1.0, max(0.02, 0.02 + 0.56 * diffuse + 0.24 * fillDiffuse + 0.32 * ggxSpec + 0.28 * fresnel)))
+                        lit = Float(min(1.0, max(0.02, 0.02 + 0.64 * diffuse + 0.22 * fillDiffuse + 0.34 * ggxSpec + 0.28 * fresnel)))
                     }
 
                     let invArea = 1.0 / area

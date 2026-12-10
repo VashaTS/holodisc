@@ -43,7 +43,7 @@ final class AppInstallCoordinator {
         if path.hasPrefix(userApps + "/") { return false }
 
         // Skip local developer builds & CI worktrees.
-        let devMarkers = ["/DerivedData/", "/.build/", "/dist/HoloDisc.app", "/_worktrees/", "/.t3/worktrees/"]
+        let devMarkers = ["/DerivedData/", "/.build/", "/dist/HoloDisc.app", "/_worktrees/"]
         if devMarkers.contains(where: { path.contains($0) }) { return false }
 
         return true

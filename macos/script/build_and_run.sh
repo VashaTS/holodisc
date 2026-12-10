@@ -53,7 +53,13 @@ mkdir -p "$EXT_BUNDLE/Contents/MacOS" "$EXT_BUNDLE/Contents/Resources"
 cp "$BIN_DIR/HoloDiscLiveActivity" "$EXT_BINARY"
 chmod +x "$EXT_BINARY"
 
-/usr/bin/python3 - "$EXT_BUNDLE/Contents/Info.plist" "$BUNDLE_ID.LiveActivity" <<'PY'
+HOLODISC_VERSION="${HOLODISC_VERSION:-2.1.0}"
+HAS_MONOREPO_FEEDBACK="0"
+if [ -f "$ROOT_DIR/../../../packages/feedback-swift/Package.swift" ]; then
+  HAS_MONOREPO_FEEDBACK="1"
+fi
+
+/usr/bin/python3 - "$EXT_BUNDLE/Contents/Info.plist" "$BUNDLE_ID.LiveActivity" "$HOLODISC_VERSION" <<'PY'
 import plistlib, sys
 with open(sys.argv[1], "wb") as f:
     plistlib.dump({
@@ -62,8 +68,8 @@ with open(sys.argv[1], "wb") as f:
         "CFBundleName": "HoloDiscLiveActivity",
         "CFBundleDisplayName": "HoloDisc Burn Activity",
         "CFBundlePackageType": "XPC!",
-        "CFBundleShortVersionString": "1.0.0",
-        "CFBundleVersion": "1",
+        "CFBundleShortVersionString": sys.argv[3],
+        "CFBundleVersion": "2",
         "LSMinimumSystemVersion": "14.0",
         "NSExtension": {
             "NSExtensionPointIdentifier": "com.apple.widgetkit-extension",
@@ -118,44 +124,48 @@ else
   iconutil -c icns "$ICONSET" -o "$APP_BUNDLE/Contents/Resources/HoloDisc.icns"
 fi
 
-/usr/bin/python3 - "$APP_BUNDLE/Contents/Info.plist" "$BUNDLE_ID" <<'PY'
+/usr/bin/python3 - "$APP_BUNDLE/Contents/Info.plist" "$BUNDLE_ID" "$HOLODISC_VERSION" "$HAS_MONOREPO_FEEDBACK" <<'PY'
 import plistlib, sys
 def doc(name, exts, role="Viewer"):
     return {"CFBundleTypeName": name, "CFBundleTypeExtensions": exts, "CFBundleTypeRole": role,
             "LSHandlerRank": "Alternate"}
+info = {
+    "CFBundleExecutable": "HoloDisc",
+    "CFBundleIdentifier": sys.argv[2],
+    "CFBundleName": "HoloDisc",
+    "CFBundleDisplayName": "HoloDisc",
+    "CFBundleIconFile": "HoloDisc",
+    "CFBundleIconName": "HoloDisc",
+    "CFBundlePackageType": "APPL",
+    "CFBundleShortVersionString": sys.argv[3],
+    "CFBundleVersion": "2",
+    "LSMinimumSystemVersion": "14.0",
+    "LSApplicationCategoryType": "public.app-category.graphics-design",
+    "NSPrincipalClass": "NSApplication",
+    "NSHighResolutionCapable": True,
+    "NSSupportsAutomaticGraphicsSwitching": True,
+    "NSSupportsLiveActivities": True,
+    "NSSupportsLiveActivitiesFrequentUpdates": True,
+    "CFBundleDocumentTypes": [
+        # HoloDisc owns its project packages; models and artwork are only imported.
+        {"CFBundleTypeName": "HoloDisc Project", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Owner",
+         "LSTypeIsPackage": True, "CFBundleTypeExtensions": ["holodisc"],
+         "LSItemContentTypes": ["org.holodisc.project"]},
+        doc("3D Model", ["usdz", "usd", "usda", "usdc", "obj", "stl", "ply", "splat", "dae", "abc"]),
+        doc("Artwork", ["png", "jpg", "jpeg", "heic", "tiff", "webp", "pdf", "svg"]),
+    ],
+    "UTExportedTypeDeclarations": [
+        {"UTTypeIdentifier": "org.holodisc.project", "UTTypeDescription": "HoloDisc Project",
+         "UTTypeConformsTo": ["com.apple.package", "public.composite-content"],
+         "UTTypeTagSpecification": {"public.filename-extension": ["holodisc"]}},
+    ],
+}
+if sys.argv[4] == "1":
+    info["NSMicrophoneUsageDescription"] = (
+        "HoloDisc uses the microphone only when you record an optional voice memo in Send Feedback."
+    )
 with open(sys.argv[1], "wb") as f:
-    plistlib.dump({
-        "CFBundleExecutable": "HoloDisc",
-        "CFBundleIdentifier": sys.argv[2],
-        "CFBundleName": "HoloDisc",
-        "CFBundleDisplayName": "HoloDisc",
-        "CFBundleIconFile": "HoloDisc",
-        "CFBundleIconName": "HoloDisc",
-        "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": "1.0.0",
-        "CFBundleVersion": "1",
-        "LSMinimumSystemVersion": "14.0",
-        "LSApplicationCategoryType": "public.app-category.graphics-design",
-        "NSPrincipalClass": "NSApplication",
-        "NSHighResolutionCapable": True,
-        "NSSupportsAutomaticGraphicsSwitching": True,
-        "NSSupportsLiveActivities": True,
-        "NSSupportsLiveActivitiesFrequentUpdates": True,
-        "NSMicrophoneUsageDescription": "HoloDisc uses the microphone only when you record an optional voice memo in Send Feedback.",
-        "CFBundleDocumentTypes": [
-            # HoloDisc owns its project packages; models and artwork are only imported.
-            {"CFBundleTypeName": "HoloDisc Project", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Owner",
-             "LSTypeIsPackage": True, "CFBundleTypeExtensions": ["holodisc"],
-             "LSItemContentTypes": ["org.holodisc.project"]},
-            doc("3D Model", ["usdz", "usd", "usda", "usdc", "obj", "stl", "ply", "splat", "dae", "abc"]),
-            doc("Artwork", ["png", "jpg", "jpeg", "heic", "tiff", "webp", "pdf", "svg"]),
-        ],
-        "UTExportedTypeDeclarations": [
-            {"UTTypeIdentifier": "org.holodisc.project", "UTTypeDescription": "HoloDisc Project",
-             "UTTypeConformsTo": ["com.apple.package", "public.composite-content"],
-             "UTTypeTagSpecification": {"public.filename-extension": ["holodisc"]}},
-        ],
-    }, f)
+    plistlib.dump(info, f)
 PY
 
 # Host app stays unsandboxed (IOKit SCSITask authoring access needs an unsandboxed process);

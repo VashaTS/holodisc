@@ -27,9 +27,11 @@ VERSION="$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$APP_BUNDLE/
 ARCH="$(uname -m)"
 PKG_NAME="HoloDisc-${VERSION}-macOS-${ARCH}.pkg"
 DMG_NAME="HoloDisc-${VERSION}-macOS-${ARCH}.dmg"
+DMG_ALIAS_NAME="HoloDisc-macOS.dmg"
 ZIP_NAME="HoloDisc-${VERSION}-macOS-${ARCH}.zip"
 PKG_PATH="$DIST_DIR/$PKG_NAME"
 DMG_PATH="$DIST_DIR/$DMG_NAME"
+DMG_ALIAS_PATH="$DIST_DIR/$DMG_ALIAS_NAME"
 ZIP_PATH="$DIST_DIR/$ZIP_NAME"
 
 if [ -n "${DEVELOPER_ID_APP:-}" ]; then
@@ -55,14 +57,32 @@ PLIST
     codesign --force --options runtime --timestamp \
       --sign "$DEVELOPER_ID_APP" "$MCP_BINARY"
   fi
-  codesign --force --options runtime --timestamp \
+  APP_SIGN_ARGS=(--force --options runtime --timestamp)
+  if [ -f "$ROOT_DIR/../../../packages/feedback-swift/Package.swift" ] && [ -f "$ROOT_DIR/script/HoloDisc.entitlements" ]; then
+    APP_SIGN_ARGS+=(--entitlements "$ROOT_DIR/script/HoloDisc.entitlements")
+  fi
+  codesign "${APP_SIGN_ARGS[@]}" \
     --sign "$DEVELOPER_ID_APP" "$APP_BUNDLE"
   codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 else
   echo "▸ Using ad-hoc signature (set DEVELOPER_ID_APP for Developer ID distribution)"
 fi
 
-# 1. Double-click native macOS .pkg installer (installs to /Applications and auto-opens HoloDisc)
+# 1. Direct zip archive (notarized & stapled first so .pkg and .dmg contain a stapled .app)
+rm -f "$ZIP_PATH"
+echo "▸ Packaging $ZIP_NAME"
+ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
+
+if [ -n "${DEVELOPER_ID_APP:-}" ] && [ -n "${NOTARY_PROFILE:-}" ]; then
+  echo "▸ Notarizing and stapling HoloDisc.app (profile: $NOTARY_PROFILE)"
+  xcrun notarytool submit "$ZIP_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
+  xcrun stapler staple "$APP_BUNDLE"
+  xcrun stapler validate "$APP_BUNDLE"
+  rm -f "$ZIP_PATH"
+  ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
+fi
+
+# 2. Double-click native macOS .pkg installer (installs to /Applications and auto-opens HoloDisc)
 echo "▸ Building double-click installer $PKG_NAME"
 PKG_SCRIPTS="$WORK_DIR/pkg-scripts"
 PKG_RESOURCES="$WORK_DIR/pkg-resources"
@@ -70,11 +90,10 @@ mkdir -p "$PKG_SCRIPTS" "$PKG_RESOURCES"
 
 cat > "$PKG_SCRIPTS/postinstall" <<'POSTINSTALL'
 #!/bin/sh
-# Clear quarantine on freshly installed bundle and launch HoloDisc for the active desktop user.
+# Launch HoloDisc for the active desktop user after installation.
 TARGET_DIR="${2:-/Applications}"
 APP_PATH="${TARGET_DIR%/}/HoloDisc.app"
 if [ -d "$APP_PATH" ] && [ ! -L "$APP_PATH" ]; then
-  /usr/bin/xattr -dr com.apple.quarantine "$APP_PATH" 2>/dev/null || true
   CONSOLE_USER="$(/usr/bin/stat -f '%Su' /dev/console 2>/dev/null || true)"
   if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" != "loginwindow" ]; then
     /usr/bin/sudo -u "$CONSOLE_USER" /usr/bin/open -a "$APP_PATH" >/dev/null 2>&1 || true
@@ -167,12 +186,12 @@ if [ -n "${DEVELOPER_ID_INSTALLER:-}" ]; then
 fi
 productbuild "${PRODUCTBUILD_ARGS[@]}" "$PKG_PATH" >/dev/null
 
-# 2. Clean single-icon DMG (double-click HoloDisc.app → built-in 1-click Install & Open)
+# 3. Clean single-icon DMG (double-click HoloDisc.app → built-in 1-click Install & Open)
 echo "▸ Building single-icon DMG $DMG_NAME"
 DMG_STAGING="$WORK_DIR/dmg-staging"
 mkdir -p "$DMG_STAGING"
 ditto "$APP_BUNDLE" "$DMG_STAGING/HoloDisc.app"
-rm -f "$DMG_PATH"
+rm -f "$DMG_PATH" "$DMG_ALIAS_PATH"
 hdiutil create \
   -volname "HoloDisc ${VERSION}" \
   -srcfolder "$DMG_STAGING" \
@@ -183,19 +202,8 @@ if [ -n "${DEVELOPER_ID_APP:-}" ]; then
   codesign --force --timestamp --sign "$DEVELOPER_ID_APP" "$DMG_PATH"
 fi
 
-# 3. Direct zip archive
-rm -f "$ZIP_PATH"
-echo "▸ Packaging $ZIP_NAME"
-ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
-
 if [ -n "${DEVELOPER_ID_APP:-}" ] && [ -n "${NOTARY_PROFILE:-}" ]; then
-  echo "▸ Submitting artifacts to Apple Notary Service (profile: $NOTARY_PROFILE)"
-  xcrun notarytool submit "$ZIP_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
-  xcrun stapler staple "$APP_BUNDLE"
-  xcrun stapler validate "$APP_BUNDLE"
-  rm -f "$ZIP_PATH"
-  ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
-
+  echo "▸ Submitting DMG and PKG to Apple Notary Service (profile: $NOTARY_PROFILE)"
   xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
   xcrun stapler staple "$DMG_PATH"
 
@@ -205,14 +213,17 @@ if [ -n "${DEVELOPER_ID_APP:-}" ] && [ -n "${NOTARY_PROFILE:-}" ]; then
   fi
 fi
 
+cp -f "$DMG_PATH" "$DMG_ALIAS_PATH"
+
 echo "▸ Generating SHA-256 checksums"
 (
   cd "$DIST_DIR"
-  shasum -a 256 "$PKG_NAME" "$DMG_NAME" "$ZIP_NAME" > SHA256SUMS.txt
+  shasum -a 256 "$PKG_NAME" "$DMG_NAME" "$DMG_ALIAS_NAME" "$ZIP_NAME" > SHA256SUMS.txt
 )
 
 cat "$DIST_DIR/SHA256SUMS.txt"
 echo "✓ Release installers ready:"
 echo "  - $PKG_PATH (double-click installer)"
 echo "  - $DMG_PATH (double-click app → 1-click Install & Open)"
+echo "  - $DMG_ALIAS_PATH (stable latest-release download alias)"
 echo "  - $ZIP_PATH"

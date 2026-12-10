@@ -4,13 +4,13 @@
 [![Release](https://img.shields.io/github/v/release/blosmo/holodisc?style=flat-square&color=8B5CF6)](https://github.com/blosmo/holodisc/releases/latest)
 [![macOS 14+ Apple Silicon](https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-111827?style=flat-square&logo=apple&logoColor=white)](https://github.com/blosmo/holodisc/releases/latest)
 [![GitHub Stars](https://img.shields.io/github/stars/blosmo/holodisc?style=flat-square&color=F59E0B)](https://github.com/blosmo/holodisc/stargazers)
-[![Local-First: Zero Telemetry](https://img.shields.io/badge/Local--First-Zero%20Telemetry-10B981?style=flat-square)](https://holodisc.vercel.app/privacy/)
+[![Local-First: Zero Telemetry](https://img.shields.io/badge/Local--First-Zero%20Telemetry-10B981?style=flat-square)](https://www.holodisc.app/privacy/)
 
 **Burn real 3D rainbow holograms onto blank 25 GB Blu-ray discs** using an off-the-shelf USB Blu-ray writer.
 
 Every bright pixel on a HoloDisc is a physical diffraction grating etched directly into the disc's `0.32 µm` ISO/IEC 30190 `1-7PP` spiral data track, splitting white LED light into full-spectrum 3D depth and smooth horizontal stereo parallax—no lasers or optical tables required.
 
-Website: [holodisc.vercel.app](https://holodisc.vercel.app) · [Recommended Hardware Kit](https://holodisc.vercel.app/#hardware)
+Website: [holodisc.vercel.app](https://www.holodisc.app) · [Recommended Hardware Kit](https://www.holodisc.app/#hardware)
 
 <p align="center">
   <img src="macos/docs/media/holodisc-studio.png" width="900" alt="HoloDisc macOS Metal Studio showing a real-time 3D Blu-ray hologram preview, layer stack, and optical inspector" />
@@ -61,7 +61,7 @@ npm run holodisc -- --help
 
 ## Hardware You Need
 
-**Recommended setup:** Browse the full [HoloDisc Hardware Kit](https://holodisc.vercel.app/#hardware) (USB Blu-ray writer, 25 GB HTL discs, 5000K point LED, acrylic stands, EVA storage binder, slim jewel cases, desk LED spotlight, and USB-C display turntable).
+**Recommended setup:** Browse the full [HoloDisc Hardware Kit](https://www.holodisc.app/#hardware) (USB Blu-ray writer, 25 GB HTL discs, 5000K point LED, acrylic stands, EVA storage binder, slim jewel cases, desk LED spotlight, and USB-C display turntable).
 
 1. **USB Blu-ray writer** (e.g., Buffalo `BRXL-PUS6U3-BK/N`, LG `BU40N` / `BP71N`)
 2. **25 GB single-layer BD-R HTL discs** (never LTH organic-dye, dual-layer BD-R DL, or BD-RE)

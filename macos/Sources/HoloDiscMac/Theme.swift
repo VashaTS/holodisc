@@ -6,6 +6,8 @@ import SwiftUI
 enum HoloDiscLinks {
     static let site = URL(string: "https://www.holodisc.app")!
     static let hardwareGuide = URL(string: "https://www.holodisc.app/#hardware")!
+    static let sourceRepo = URL(string: "https://github.com/blosmo/holodisc")!
+    static let issues = URL(string: "https://github.com/blosmo/holodisc/issues/new/choose")!
 }
 
 /// Native macOS Pro Studio palette and typography tokens for HoloDisc.

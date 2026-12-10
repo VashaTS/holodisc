@@ -413,9 +413,7 @@ struct SidebarView: View {
                     trailingSymbol: "arrow.up.right",
                     help: "Recommended USB BD-R burners, blank discs & viewing lights (holodisc.app/#hardware)"
                 ) {
-                    if let url = URL(string: "https://www.holodisc.app/#hardware") {
-                        NSWorkspace.shared.open(url)
-                    }
+                    NSWorkspace.shared.open(HoloDiscLinks.hardwareGuide)
                 }
 
                 SidebarFooterButton(
@@ -423,7 +421,7 @@ struct SidebarView: View {
                     symbol: "bubble.left.and.text.bubble.right",
                     help: "Send feedback, ideas, or bug reports"
                 ) {
-                    model.showFeedbackSheet = true
+                    model.openFeedback()
                 }
 
                 SidebarFooterButton(
@@ -452,13 +450,17 @@ struct SidebarView: View {
     private func beginTitleRename() {
         titleDraft = model.project.title
         renamingTitle = true
-        titleFocused = true
+        Task { @MainActor in
+            await Task.yield()
+            if renamingTitle { titleFocused = true }
+        }
     }
 
     private func commitTitleRename() {
         guard renamingTitle else { return }
         let trimmed = titleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty, trimmed != model.project.title {
+            model.checkpoint()
             model.project.title = trimmed
         }
         renamingTitle = false
@@ -473,7 +475,10 @@ struct SidebarView: View {
     private func beginRename(_ layer: DiscLayer) {
         renamingLayerID = layer.id
         renameDraft = layer.name
-        renameFocused = true
+        Task { @MainActor in
+            await Task.yield()
+            if renamingLayerID == layer.id { renameFocused = true }
+        }
     }
 
     private func commitRename(_ id: UUID) {

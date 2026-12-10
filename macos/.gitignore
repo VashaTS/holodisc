@@ -1,4 +1,12 @@
 .build/
 dist/
 .swiftpm/
+.env
+.env.*
+!.env.example
+.DS_Store
 *.iso
+*.dmg
+*.pkg
+*.zip
+*.holodisc

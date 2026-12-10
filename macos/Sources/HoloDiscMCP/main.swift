@@ -16,19 +16,24 @@ struct HoloDiscMCPMain {
             holodisc-mcp \(HoloDiscMCPServer.serverVersion) — Headless HoloDisc MCP + MCP Apps server (stdio)
 
             Usage:
-              holodisc-mcp [--read-only] [--version] [--help]
+              holodisc-mcp [--read-only] [--allow-physical-burn] [--version] [--help]
 
             Options:
-              --read-only   Expose only non-mutating inspection, preview, and drive-listing tools.
-              --version     Print server version and exit.
-              --help        Show this help message.
+              --read-only            Expose only non-mutating inspection, preview, and drive-listing tools.
+              --allow-physical-burn  Allow burn_disc(dry_run: false, confirm_physical_burn: true) to write physical BD-R media.
+              --version              Print server version and exit.
+              --help                 Show this help message.
             \n
             """, stderr)
             return
         }
 
         let readOnly = args.contains("--read-only")
-        let server = HoloDiscMCPServer(configuration: .init(readOnly: readOnly))
+        let allowPhysicalBurn = args.contains("--allow-physical-burn") && !readOnly
+        let server = HoloDiscMCPServer(configuration: .init(
+            readOnly: readOnly,
+            allowPhysicalBurn: allowPhysicalBurn
+        ))
 
         while let line = readLine(strippingNewline: true) {
             if let response = await server.handleLine(line) {

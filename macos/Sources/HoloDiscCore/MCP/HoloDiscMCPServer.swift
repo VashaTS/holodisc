@@ -10,7 +10,7 @@ import Foundation
 /// resources, and prompts.
 public actor HoloDiscMCPServer {
     public static let serverName = "holodisc"
-    public static let serverVersion = "1.0.0"
+    public static let serverVersion = "2.0.0"
     public static let supportedProtocolVersions: [String] = [
         "2025-06-18",
         "2025-03-26",
@@ -19,10 +19,16 @@ public actor HoloDiscMCPServer {
 
     public struct Configuration: Sendable {
         public var readOnly: Bool
+        public var allowPhysicalBurn: Bool
         public var store: ProjectStore
 
-        public init(readOnly: Bool = false, store: ProjectStore = .standard) {
+        public init(
+            readOnly: Bool = false,
+            allowPhysicalBurn: Bool = false,
+            store: ProjectStore = .standard
+        ) {
             self.readOnly = readOnly
+            self.allowPhysicalBurn = allowPhysicalBurn
             self.store = store
         }
     }
@@ -249,6 +255,10 @@ public actor HoloDiscMCPServer {
                                 "type": "string",
                                 "description": "Optional destination .holodisc path (defaults to HoloDisc Projects folder).",
                             ],
+                            "overwrite": [
+                                "type": "boolean",
+                                "description": "Set true to replace an existing .holodisc package at the same path (default: false).",
+                            ],
                         ],
                         "required": ["title"],
                         "additionalProperties": false,
@@ -299,7 +309,11 @@ public actor HoloDiscMCPServer {
                             ],
                             "output_iso_path": [
                                 "type": "string",
-                                "description": "Absolute destination file path for the .iso image.",
+                                "description": "Absolute destination file path ending in .iso for the disc image.",
+                            ],
+                            "overwrite": [
+                                "type": "boolean",
+                                "description": "Set true to overwrite an existing .iso file (default: false).",
                             ],
                         ],
                         "required": ["project_path", "output_iso_path"],
@@ -315,7 +329,7 @@ public actor HoloDiscMCPServer {
                 [
                     "name": "burn_disc",
                     "title": "Burn or Dry-Run BD-R Disc",
-                    "description": "Run a virtual dry-run (default dry_run: true) or burn a physical blank BD-R disc at 2x/4x/6x. Physical burns permanently write optical media and require BOTH dry_run: false AND confirm_physical_burn: true.",
+                    "description": "Run a virtual dry-run (default dry_run: true) or burn a physical blank BD-R disc at 2x/4x/6x. Physical burns permanently write optical media and require holodisc-mcp to be started with --allow-physical-burn PLUS both dry_run: false and confirm_physical_burn: true.",
                     "inputSchema": [
                         "type": "object",
                         "properties": [
@@ -449,7 +463,17 @@ public actor HoloDiscMCPServer {
         let doc = try ProjectStore.load(from: url)
         let project = doc.project
         let panelSize = min(640, max(256, (args["panel_size"] as? Int) ?? 360))
-        let saveDir = (args["save_dir"] as? String).flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+        let saveDir: URL?
+        if let rawSaveDir = args["save_dir"] as? String, !rawSaveDir.isEmpty {
+            if config.readOnly {
+                return toolError("save_dir is disabled because holodisc-mcp was started with --read-only.")
+            }
+            let dirURL = URL(fileURLWithPath: (rawSaveDir as NSString).expandingTildeInPath, isDirectory: true)
+            try validateWriteDestination(dirURL)
+            saveDir = dirURL
+        } else {
+            saveDir = nil
+        }
 
         let (pack, radialMap) = try await Task.detached(priority: .userInitiated) { () -> (HologramReviewPack, DiscRadialMap) in
             let field = AnimationComposer.compose(project, options: MultiviewProjector.Options(radialBins: 160, angularBins: 768, rasterSize: 384))
@@ -463,6 +487,8 @@ public actor HoloDiscMCPServer {
             try FileManager.default.createDirectory(at: saveDir, withIntermediateDirectories: true)
             let optURL = saveDir.appending(path: "optical-multiangle.png")
             let depURL = saveDir.appending(path: "anaglyph-depth.png")
+            try validateWriteDestination(optURL)
+            try validateWriteDestination(depURL)
             try pack.opticalMultiAnglePNG.write(to: optURL, options: .atomic)
             try pack.anaglyphDepthPNG.write(to: depURL, options: .atomic)
             savedOpticalPath = optURL.path
@@ -586,6 +612,11 @@ public actor HoloDiscMCPServer {
                 .replacingOccurrences(of: ":", with: "-")
             destination = config.store.projectsDirectory.appending(path: "\(safeName).holodisc", directoryHint: .isDirectory)
         }
+        try validateWriteDestination(destination)
+        let overwrite = (args["overwrite"] as? Bool) ?? false
+        if FileManager.default.fileExists(atPath: destination.path), !overwrite {
+            return toolError("Project already exists at \(destination.path). Pass overwrite: true or choose a different output_path.")
+        }
 
         try ProjectStore.save(project, to: destination)
         _ = config.store.noteRecent(destination)
@@ -636,6 +667,14 @@ public actor HoloDiscMCPServer {
             throw NSError(domain: "HoloDiscMCP", code: 4, userInfo: [NSLocalizedDescriptionKey: "Missing required parameter: output_iso_path"])
         }
         let isoURL = URL(fileURLWithPath: (rawISO as NSString).expandingTildeInPath)
+        guard isoURL.pathExtension.lowercased() == "iso" else {
+            return toolError("output_iso_path must end with .iso.")
+        }
+        try validateWriteDestination(isoURL)
+        let overwrite = (args["overwrite"] as? Bool) ?? false
+        if FileManager.default.fileExists(atPath: isoURL.path), !overwrite {
+            return toolError("ISO file already exists at \(isoURL.path). Pass overwrite: true or choose a new output_iso_path.")
+        }
         let doc = try ProjectStore.load(from: url)
         let project = doc.project
 
@@ -669,6 +708,9 @@ public actor HoloDiscMCPServer {
         default: .x2
         }
 
+        if !dryRun && !config.allowPhysicalBurn {
+            return toolError("Physical BD-R burns are disabled by default in holodisc-mcp. Start holodisc-mcp with --allow-physical-burn or burn interactively in HoloDisc.app.")
+        }
         if !dryRun && !confirmPhysical {
             return toolError("Physical BD-R burns permanently write optical media. Pass both dry_run: false AND confirm_physical_burn: true to proceed.")
         }
@@ -858,6 +900,23 @@ public actor HoloDiscMCPServer {
             return match.url
         }
         throw NSError(domain: "HoloDiscMCP", code: 12, userInfo: [NSLocalizedDescriptionKey: "Project not found: \(trimmed)"])
+    }
+
+    private func validateWriteDestination(_ url: URL) throws {
+        if MediaPathGuard.isSensitiveURL(url) {
+            throw NSError(
+                domain: "HoloDiscMCP",
+                code: 13,
+                userInfo: [NSLocalizedDescriptionKey: "Refusing to write to sensitive path: \(url.path)"]
+            )
+        }
+        if MediaPathGuard.isSymbolicLink(url) {
+            throw NSError(
+                domain: "HoloDiscMCP",
+                code: 14,
+                userInfo: [NSLocalizedDescriptionKey: "Refusing to write through symbolic link: \(url.path)"]
+            )
+        }
     }
 
     private func toolSuccess(text: String, structured: [String: Any]) -> [String: Any] {

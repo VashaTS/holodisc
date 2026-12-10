@@ -1,5 +1,5 @@
 blank_issues_enabled: false
 contact_links:
   - name: Security Vulnerability (Private Report)
-    url: https://github.com/holodisc/holodisc/security/advisories/new
+    url: https://github.com/blosmo/holodisc/security/advisories/new
     about: Do not open public issues for security vulnerabilities. Report privately here.

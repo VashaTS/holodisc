@@ -4,6 +4,21 @@ HoloDisc's own source code (including the web optical diffraction simulator, CLI
 
 Optional external models, runtime weights, fonts, and third-party APIs are **never bundled** inside the HoloDisc repository or pre-packaged builds. If you choose to download or connect to them, they remain governed by their respective licenses and terms of service:
 
+## Ported & Vendored Open-Source Code
+
+### RayInk (MIT License)
+Ported Blu-ray ECC / Reed-Solomon (`bd_ecc.c`, `bd_ecc.h`) and 1-7PP trellis encoder (`trellis_17pp.c`, `trellis_17pp.h`) under `macos/Sources/CHoloDiscFast/`.
+- Source: `https://github.com/r-value/RayInk`
+- Copyright (c) 2026 RayInk Contributors
+- Licensed under the MIT License:
+  > Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+
+### Fluid Functionalism (MIT License)
+Vendored UI primitives, hooks, and styling tokens (`src/components/`, `src/hooks/`, `src/lib/`, `fluid.css`) used on the HoloDisc website (excluded from the `blosmo/holodisc` CLI/macOS OSS export).
+- Source: `https://fluidfunctionalism.com`
+- Copyright (c) 2026 Micka Touillaud
+- Licensed under the MIT License (same terms as above).
+
 ## Optional On-Device ML Weights (User-Triggered Download)
 
 - **Depth Anything V2 Small (Apple Core ML weights)**
@@ -30,5 +45,5 @@ API keys and OAuth tokens you enter in HoloDisc Studio are stored locally in `~/
 
 - **React** and **React DOM** — MIT License.
 - **Three.js** — MIT License.
-- **Tailwind CSS / tailwind-merge / clsx / Base UI / Lucide / Motion / Sonner** — MIT License.
+- **Tailwind CSS / tailwind-merge / clsx / Base UI / Motion / Sonner** — MIT License.
 - **xorriso** (optional external macOS burning backend invoked via system path) — GNU General Public License v3+; never linked into HoloDisc source code.

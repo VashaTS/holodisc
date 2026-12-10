@@ -263,9 +263,7 @@ struct BurnSheetView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 6)
                 Button {
-                    if let url = URL(string: "https://www.holodisc.app/#hardware") {
-                        NSWorkspace.shared.open(url)
-                    }
+                    NSWorkspace.shared.open(HoloDiscLinks.hardwareGuide)
                 } label: {
                     Label("Hardware Guide", systemImage: "arrow.up.right")
                         .font(.system(size: 12, weight: .medium))

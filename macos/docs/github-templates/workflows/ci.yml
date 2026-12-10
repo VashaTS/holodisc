@@ -29,4 +29,9 @@ jobs:
         run: swift --version
 
       - name: Run HoloDisc E2E suite
-        run: ./script/e2e.sh
+        run: |
+          if [ -x ./macos/script/e2e.sh ]; then
+            ./macos/script/e2e.sh
+          else
+            ./script/e2e.sh
+          fi

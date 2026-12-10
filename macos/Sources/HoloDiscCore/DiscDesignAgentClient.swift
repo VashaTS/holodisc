@@ -256,7 +256,7 @@ public enum DiscDesignAgentPrompt {
        extrusionDepthMm (0.4..4), plus placement fields (radiusMm, angleDeg, zOffsetMm, spectralTint, stereoViewMask, carrierPeriodUm, curveAroundDisc, curveStrength, symmetryMode, repeatCount).
     3. addShape:
        name, shape ("star" | "heart" | "crescent" | "saturn" | "crystal" | "torus" | "lightningBolt" | "sealRing"),
-       plus placement fields (fillMode, coverZoom, radiusMm, angleDeg, scale, rotationDeg, yaw3DDeg, pitch3DDeg, roll3DDeg, depthScale, zOffsetMm, spectralTint, stereoViewMask, symmetryMode, repeatCount, carrierPeriodUm).
+       plus placement fields (fillMode, coverZoom, coverOffsetXMm, coverOffsetYMm, radiusMm, angleDeg, scale, rotationDeg, yaw3DDeg, pitch3DDeg, roll3DDeg, depthScale, zOffsetMm, spectralTint, stereoViewMask, symmetryMode, repeatCount, carrierPeriodUm).
     4. addCustomSVG:
        name, svgMarkup (<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">...</svg>),
        reliefHeight (0.02..0.8), threshold (0.05..0.95), invert (bool), resolution (32..160), plus placement fields.
@@ -719,7 +719,11 @@ public struct DiscDesignAgentClient: Sendable {
         let (data, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
-            throw DiscDesignAgentError.geminiHTTP(status, Self.geminiErrorMessage(from: data))
+            var message = Self.geminiErrorMessage(from: data)
+            if let key = request.value(forHTTPHeaderField: "x-goog-api-key"), !key.isEmpty {
+                message = message.replacingOccurrences(of: key, with: "[redacted]")
+            }
+            throw DiscDesignAgentError.geminiHTTP(status, message)
         }
         return data
     }

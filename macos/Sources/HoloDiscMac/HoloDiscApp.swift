@@ -1,6 +1,8 @@
 import AppKit
+#if HOLODISC_MONOREPO_FEEDBACK
 import CosmoFeedbackCore
 import CosmoFeedbackUI
+#endif
 import HoloDiscCore
 import SwiftUI
 
@@ -31,8 +33,8 @@ struct HoloDiscApp: App {
                 }
             }
             CommandGroup(replacing: .undoRedo) {
-                Button("Undo") { model.undo() }.keyboardShortcut("z").disabled(!model.canUndo)
-                Button("Redo") { model.redo() }.keyboardShortcut("z", modifiers: [.command, .shift]).disabled(!model.canRedo)
+                Button("Undo") { model.undo() }.keyboardShortcut("z").disabled(model.showHome || !model.canUndo)
+                Button("Redo") { model.redo() }.keyboardShortcut("z", modifiers: [.command, .shift]).disabled(model.showHome || !model.canRedo)
             }
             // File: project documents first (⌘N replaces "New Window" — one
             // studio window), then creation actions, save, import / export.
@@ -49,7 +51,9 @@ struct HoloDiscApp: App {
                     Button("Clear Menu") { model.clearRecentProjects() }.disabled(model.recentProjects.isEmpty)
                 }
                 Divider()
-                Button("Add Curved Text") { model.addCurvedText() }.keyboardShortcut("t", modifiers: [.command, .shift])
+                Button("Add Curved Text") { model.addCurvedText() }
+                    .keyboardShortcut("t", modifiers: [.command, .shift])
+                    .disabled(model.showHome)
                 Menu("Add Shape") {
                     ForEach(ParametricShape.standardShapes) { shape in
                         Button(shape.label) { model.addShape(shape) }
@@ -61,45 +65,47 @@ struct HoloDiscApp: App {
                         }
                     }
                 }
+                .disabled(model.showHome)
                 Button("Photo → 3D Hologram…") { model.openDepthStudio() }
                     .keyboardShortcut("d", modifiers: [.command, .shift])
-                    .disabled(model.meshy.isWorking)
+                    .disabled(model.showHome || model.meshy.isWorking)
                 Button("AI 3D Model (Meshy)…") { model.openMeshyStudio() }
                     .keyboardShortcut("g", modifiers: [.command, .shift])
-                    .disabled(model.depth.isWorking)
+                    .disabled(model.showHome || model.depth.isWorking)
                 Button("Saved 3D Assets…") { model.openSavedAssets() }
-                    .disabled(model.isGenerating)
+                    .disabled(model.showHome || model.isGenerating)
                 Divider()
                 Button("Connect Agents…") { model.showOnboardingSheet = true }
             }
             CommandGroup(after: .saveItem) {
-                Button("Save") { model.saveProject() }.keyboardShortcut("s")
-                Button("Save As…") { model.saveProjectAs() }.keyboardShortcut("s", modifiers: [.command, .shift])
+                Button("Save") { model.saveProject() }.keyboardShortcut("s").disabled(model.showHome)
+                Button("Save As…") { model.saveProjectAs() }.keyboardShortcut("s", modifiers: [.command, .shift]).disabled(model.showHome)
             }
             CommandGroup(replacing: .importExport) {
-                Button("Import…") { model.chooseImport() }.keyboardShortcut("i")
-                Button("Import Reference Photo Guide…") { model.chooseReferenceGuidePhoto() }
-                Button("Export .iso…") { model.exportISO() }.keyboardShortcut("e")
-                Button("Zoetrope Decal…") { model.showZoetropeSheet = true }.keyboardShortcut("p", modifiers: [.command, .shift])
+                Button("Import…") { model.chooseImport() }.keyboardShortcut("i").disabled(model.showHome)
+                Button("Import Reference Photo Guide…") { model.chooseReferenceGuidePhoto() }.disabled(model.showHome)
+                Button("Export .iso…") { model.exportISO() }.keyboardShortcut("e").disabled(model.showHome)
+                Button("Zoetrope Decal…") { model.showZoetropeSheet = true }.keyboardShortcut("p", modifiers: [.command, .shift]).disabled(model.showHome)
                 Divider()
-                Button("Burn Disc…") { model.showBurnSheet = true }.keyboardShortcut("b")
+                Button("Burn Disc…") { model.showBurnSheet = true }.keyboardShortcut("b").disabled(model.showHome)
             }
             CommandMenu("Layer") {
                 Button("Select All Layers") { model.selectAllLayers() }
-                    .disabled(model.project.layers.isEmpty)
+                    .disabled(model.showHome || model.project.layers.isEmpty)
                 Divider()
-                Button("Duplicate") { model.duplicateSelection() }.keyboardShortcut("d").disabled(!model.hasSelection)
+                Button("Duplicate") { model.duplicateSelection() }.keyboardShortcut("d").disabled(model.showHome || !model.hasSelection)
                 Button("Mirror") { model.mirrorSelection() }.keyboardShortcut("m", modifiers: [.command, .option])
-                    .disabled(!model.hasSelection)
+                    .disabled(model.showHome || !model.hasSelection)
                 Button("Snap to Ring") { model.snapSelectionToRing() }.keyboardShortcut("r", modifiers: [.command, .option])
-                    .disabled(!model.hasSelection)
+                    .disabled(model.showHome || !model.hasSelection)
                 Divider()
                 Button("Delete") { model.deleteSelection() }.keyboardShortcut(.delete, modifiers: [.command])
-                    .disabled(!model.hasSelection)
+                    .disabled(model.showHome || !model.hasSelection)
                 Divider()
                 Menu("Templates") {
                     ForEach(StarterTemplate.allCases) { t in Button(t.label) { model.applyTemplate(t) } }
                 }
+                .disabled(model.showHome)
             }
             CommandMenu("Disc") {
                 Button("Eject Disc") { model.ejectDisc() }.keyboardShortcut("j")
@@ -109,33 +115,36 @@ struct HoloDiscApp: App {
                 Button("Load Calibration Diagnostic") {
                     model.previewCalibrationDiagnostic(preset: .cmcmagBA5, shearTrimDeg: 0)
                 }
+                .disabled(model.showHome)
                 Button("Load 30s Calibration Spokes") { model.previewCalibrationSpokes() }
+                    .disabled(model.showHome)
             }
             CommandGroup(after: .toolbar) {
                 Button("Toggle Sidebar") { model.toggleSidebar() }
                     .keyboardShortcut("s", modifiers: [.control, .command])
+                    .disabled(model.showHome)
                 Button("Toggle Inspector") { model.toggleInspector() }
                     .keyboardShortcut("i", modifiers: [.option, .command])
+                    .disabled(model.showHome)
                 Divider()
                 ForEach(Array(StudioMode.allCases.enumerated()), id: \.element) { i, mode in
                     Button { model.mode = mode } label: {
                         Label(mode.label, systemImage: mode.symbol)
                     }
                     .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")))
+                    .disabled(model.showHome)
                 }
                 Divider()
-                Button("AI Disc Designer") { model.openDesignAgent() }.keyboardShortcut("k")
-                Button("Multi-Agent Review") { model.openReviewPanel() }.keyboardShortcut("r", modifiers: [.command, .shift])
-                Button("Reset Camera") { model.resetView() }.keyboardShortcut("0")
+                Button("AI Disc Designer") { model.openDesignAgent() }.keyboardShortcut("k").disabled(model.showHome)
+                Button("Multi-Agent Review") { model.openReviewPanel() }.keyboardShortcut("r", modifiers: [.command, .shift]).disabled(model.showHome)
+                Button("Reset Camera") { model.resetView() }.keyboardShortcut("0").disabled(model.showHome)
                 Divider()
             }
             CommandGroup(replacing: .help) {
-                Button("Send Feedback…") { model.showFeedbackSheet = true }
+                Button("Send Feedback…") { model.openFeedback() }
                 Divider()
                 Button("Hardware Guide") {
-                    if let url = URL(string: "https://www.holodisc.app/#hardware") {
-                        NSWorkspace.shared.open(url)
-                    }
+                    NSWorkspace.shared.open(HoloDiscLinks.hardwareGuide)
                 }
             }
         }
@@ -153,10 +162,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AppIconManager.shared.applyCurrentIcon()
         GoogleFontLibrary.shared.registerCachedFonts()
         BurnNotificationManager.shared.configureIfBundled()
+        #if HOLODISC_MONOREPO_FEEDBACK
         let feedbackConfig = StudioModel.shared.feedbackConfiguration
         Task.detached(priority: .utility) {
             _ = await FeedbackClient(configuration: feedbackConfig).flushOutbox()
         }
+        #endif
         NSApp.activate(ignoringOtherApps: true)
         StudioSnapshotQA.runIfRequested()
         StudioE2EHarness.runIfRequested()
@@ -322,11 +333,7 @@ struct ContentView: View {
         .sheet(isPresented: $model.showDepthSheet) { DepthHologramSheet(model: model) }
         .sheet(isPresented: $model.showZoetropeSheet) { ZoetropeDecalSheetView(model: model) }
         .sheet(isPresented: $model.showOnboardingSheet) { AgentOnboardingSheet(model: model) }
-        .cosmoFeedbackSheet(
-            isPresented: $model.showFeedbackSheet,
-            configuration: model.feedbackConfiguration,
-            screen: model.showHome ? "home" : model.mode.rawValue
-        )
+        .modifier(FeedbackSheetPresenter(model: model))
         .sheet(item: $model.splatPrepSession) { session in
             SplatImportPrepSheet(model: model, session: session)
         }
@@ -754,5 +761,21 @@ private struct DriveCapsuleGlassModifier: ViewModifier {
                 .background(.ultraThinMaterial, in: Capsule())
                 .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 0.75))
         }
+    }
+}
+
+private struct FeedbackSheetPresenter: ViewModifier {
+    @Bindable var model: StudioModel
+
+    func body(content: Content) -> some View {
+        #if HOLODISC_MONOREPO_FEEDBACK
+        content.cosmoFeedbackSheet(
+            isPresented: $model.showFeedbackSheet,
+            configuration: model.feedbackConfiguration,
+            screen: model.showHome ? "home" : model.mode.rawValue
+        )
+        #else
+        content
+        #endif
     }
 }

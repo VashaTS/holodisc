@@ -174,7 +174,13 @@ struct MetalDiscView: NSViewRepresentable {
             }
         }
         view.delegate = coordinator
-        view.onPress = { v, aspect in coordinator.model.beginDiscPress(view: v, aspect: aspect) }
+        view.onPress = { v, aspect in
+            if coordinator.model.spinning {
+                coordinator.commitLocalSpin()
+                coordinator.model.spinning = false
+            }
+            return coordinator.model.beginDiscPress(view: v, aspect: aspect)
+        }
         view.onLayerDrag = { v, aspect in coordinator.model.dragDisc(view: v, aspect: aspect) }
         view.onLayerDragEnd = { coordinator.model.endDiscDrag() }
         view.onClickEmpty = { coordinator.model.clickEmptyDisc() }
@@ -250,6 +256,12 @@ struct MetalDiscView: NSViewRepresentable {
             }
         }
 
+        func commitLocalSpin() {
+            guard abs(localSpinDeg) > 1e-6 else { return }
+            model.render.spinDeg = (model.render.spinDeg + localSpinDeg).truncatingRemainder(dividingBy: 360)
+            localSpinDeg = 0
+        }
+
         nonisolated func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
         nonisolated func draw(in view: MTKView) {
@@ -268,8 +280,10 @@ struct MetalDiscView: NSViewRepresentable {
                 // Keep 60 Hz spin local to the Metal coordinator so SwiftUI views
                 // observing `model.render` never invalidate at 60 FPS.
                 localSpinDeg = (localSpinDeg + dt * 18).truncatingRemainder(dividingBy: 360)
-            } else if !model.spinning && localSpinDeg != 0 && model.render.spinDeg == 0 {
-                localSpinDeg = 0
+            } else if !model.spinning && abs(localSpinDeg) > 1e-6 {
+                // Preserve exact pause angle into model.render.spinDeg so guides,
+                // overlays, and pointer hit-testing stay locked to the paused disc.
+                commitLocalSpin()
             }
             if model.rocking && model.mode == .animate {
                 rockPhase += dt * (reduceMotion ? 0.25 : 0.9)
