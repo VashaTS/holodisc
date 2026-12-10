@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>HoloDisc</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #101114;
+        --panel: #181b22;
+        --line: #2a2f3a;
+        --text: #e7e4dc;
+        --muted: #a39e93;
+        --warn: #3a2a14;
+        --warn-ink: #f0d7a4;
+        --accent: #d7c4a3;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 15px/1.45 "Segoe UI", sans-serif;
+      }
+      header, main, aside { padding: 16px 20px; }
+      header {
+        border-bottom: 1px solid var(--line);
+        display: flex;
+        justify-content: space-between;
+        gap: 16px;
+        align-items: baseline;
+      }
+      h1 { font-size: 20px; font-weight: 600; margin: 0; letter-spacing: 0.01em; }
+      header p { margin: 0; color: var(--muted); }
+      .layout { display: grid; grid-template-columns: 280px 1fr 320px; min-height: calc(100vh - 64px); }
+      aside { border-right: 1px solid var(--line); }
+      aside.right { border-right: 0; border-left: 1px solid var(--line); }
+      label { display: block; margin: 12px 0 4px; color: var(--muted); font-size: 12px; letter-spacing: 0.04em; text-transform: uppercase; }
+      select, input, button {
+        width: 100%;
+        background: #10131a;
+        color: var(--text);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 8px 10px;
+        font: inherit;
+      }
+      button { cursor: pointer; background: #222733; }
+      button:hover { border-color: var(--accent); }
+      .row { display: flex; gap: 8px; margin-top: 8px; }
+      canvas {
+        width: min(520px, 100%);
+        height: auto;
+        background:
+          radial-gradient(circle at 50% 50%, transparent 0 11%, #0b0c10 11.2% 100%);
+        border-radius: 50%;
+        display: block;
+        margin: 12px auto;
+      }
+      #warning {
+        background: var(--warn);
+        color: var(--warn-ink);
+        border: 1px solid #6a5430;
+        border-radius: 8px;
+        padding: 10px 12px;
+        margin: 0 0 12px;
+      }
+      #facts, #log {
+        white-space: pre-wrap;
+        color: var(--muted);
+        font-size: 13px;
+      }
+      #log { color: var(--text); margin-top: 12px; }
+      @media (max-width: 980px) {
+        .layout { grid-template-columns: 1fr; }
+        aside, aside.right { border: 0; }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>HoloDisc</h1>
+      <p>Encode a diffraction hologram and burn it with IMAPI2.</p>
+    </header>
+    <div class="layout">
+      <aside>
+        <label for="media">Disc</label>
+        <select id="media">
+          <option value="bd">BD-R (reference)</option>
+          <option value="dvd">DVD±R (lower quality)</option>
+          <option value="cd">CD-R (lowest quality)</option>
+        </select>
+        <label for="model">Model, if no image is loaded</label>
+        <select id="model">
+          <option value="star">Star</option>
+          <option value="crystal">Crystal</option>
+          <option value="torus">Torus</option>
+        </select>
+        <label for="views">Views</label>
+        <input id="views" type="number" min="1" max="48" value="8" />
+        <label for="elevation">Light elevation (degrees)</label>
+        <input id="elevation" type="number" min="10" max="80" value="35" />
+        <label for="clusters">Image size</label>
+        <select id="clusters">
+          <option value="64">64 clusters (quick)</option>
+          <option value="1024">1024 clusters</option>
+          <option value="full">Full disc</option>
+        </select>
+        <div class="row">
+          <button id="open-image" type="button">Image</button>
+          <button id="open-depth" type="button">Depth</button>
+        </div>
+        <div class="row">
+          <button id="open-project" type="button">.holodisc</button>
+          <button id="clear-image" type="button">Use model</button>
+        </div>
+        <div class="row">
+          <button id="preview" type="button">Preview</button>
+          <button id="encode" type="button">Encode ISO</button>
+        </div>
+      </aside>
+      <main>
+        <canvas id="disc" width="420" height="420"></canvas>
+        <p id="log">Choose a disc, then preview. BD-R is the medium this was designed for.</p>
+      </main>
+      <aside class="right">
+        <p id="warning" hidden></p>
+        <p id="facts"></p>
+        <label for="drive">Recorder id (blank = first drive)</label>
+        <input id="drive" type="text" placeholder="auto" />
+        <div class="row">
+          <button id="drives" type="button">List drives</button>
+          <button id="burn" type="button">Burn</button>
+        </div>
+      </aside>
+    </div>
+    <script src="renderer.js"></script>
+  </body>
+</html>

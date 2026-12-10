@@ -10,6 +10,8 @@
  * across the hub (θ + π) inverted.
  */
 import { solveGratingCell, type GratingCell } from "./gratingSolver";
+import { getMedia, type MediaId } from "./media";
+import { solveMediaGrating } from "./mediaGrating";
 import { diffractOrder } from "./optics";
 import { INNER_RADIUS_MM, OUTER_RADIUS_MM, TRACK_PITCH_UM } from "./params";
 
@@ -296,6 +298,8 @@ export interface MultiviewOptions {
   /** 0..1 global brilliance applied to bright cells. */
   brilliance?: number;
   lambdaNm?: number;
+  /** Optical medium. Defaults to BD-R so existing callers keep 0.32 µm geometry. */
+  media?: MediaId;
 }
 
 export interface LobeGeometry {
@@ -350,10 +354,10 @@ export const GLINT_ACCEPTANCE_DU = 0.055;
  * the angle between the two lobes, measured through the disc normal; it is
  * null when either order does not escape the disc.
  */
-export function lobeGeometry(lightElevationDeg: number, periodUm: number, lambdaNm = 550): LobeGeometry {
+export function lobeGeometry(lightElevationDeg: number, periodUm: number, lambdaNm = 550, radialPitchUm = TRACK_PITCH_UM): LobeGeometry {
   const ui = -Math.cos((lightElevationDeg * Math.PI) / 180);
   const at = (lambda: number, order: number) =>
-    diffractOrder([0, ui], lambda / 1000, TRACK_PITCH_UM, periodUm, 0, 0, order);
+    diffractOrder([0, ui], lambda / 1000, radialPitchUm, periodUm, 0, 0, order);
   const signed = (o: ReturnType<typeof diffractOrder>) =>
     o.polarDeg === null ? null : o.u[1] < 0 ? -o.polarDeg : o.polarDeg;
   const plus = at(lambdaNm, 1);
@@ -377,8 +381,9 @@ export function lobeGeometry(lightElevationDeg: number, periodUm: number, lambda
 
 export function projectMultiviewField(mesh: Mesh, options: MultiviewOptions): MultiviewField {
   const views = Math.max(1, Math.round(options.views));
-  const rMinMm = options.rMinMm ?? INNER_RADIUS_MM;
-  const rMaxMm = options.rMaxMm ?? OUTER_RADIUS_MM;
+  const profile = getMedia(options.media ?? "bd");
+  const rMinMm = options.rMinMm ?? (options.media ? profile.innerRadiusMm : INNER_RADIUS_MM);
+  const rMaxMm = options.rMaxMm ?? (options.media ? profile.outerRadiusMm : OUTER_RADIUS_MM);
   if (!(rMaxMm > rMinMm)) throw new RangeError("rMax must exceed rMin");
   const radialBins = options.radialBins ?? 160;
   const binsPerView = Math.max(4, Math.round((options.angularBins ?? 768) / views));
@@ -399,21 +404,55 @@ export function projectMultiviewField(mesh: Mesh, options: MultiviewOptions): Mu
       }
     }
   }
-  let dark = 0;
-  for (let i = 0; i < field.length; i++) if (field[i] < 0.05) dark++;
-  const cell = solveGratingCell({ targetPeriodUm: options.carrierPeriodUm ?? 1.19, brilliance });
-  const lobes = lobeGeometry(options.lightElevationDeg ?? 35, cell.carrier.periodUm, options.lambdaNm ?? 550);
-  // Glint wedge width at the design |Δu| of the +1 order (λ/Λ at 550 nm).
-  const du = 0.55 / cell.carrier.periodUm;
-  const glintWedgeDeg = (2 * Math.asin(Math.min(1, GLINT_ACCEPTANCE_DU / Math.max(du, 1e-6))) * 180) / Math.PI;
-  const viewSlotDeg = 360 / views;
-  return {
+  return sealField(field, viewOfBin, options, {
     views,
     radialBins,
     angularBins,
     binsPerView,
     rMinMm,
     rMaxMm,
+    coverage: coverage / views,
+    brilliance,
+  });
+}
+
+export function sealField(
+  field: Float32Array,
+  viewOfBin: Uint16Array,
+  options: MultiviewOptions,
+  layout: {
+    views: number;
+    radialBins: number;
+    angularBins: number;
+    binsPerView: number;
+    rMinMm: number;
+    rMaxMm: number;
+    coverage: number;
+    brilliance: number;
+  },
+): MultiviewField {
+  const profile = getMedia(options.media ?? "bd");
+  let dark = 0;
+  for (let i = 0; i < field.length; i++) if (field[i] < 0.05) dark++;
+  const mediaId = options.media ?? "bd";
+  const cell =
+    mediaId === "bd"
+      ? solveGratingCell({ targetPeriodUm: options.carrierPeriodUm ?? profile.preferredCarrierPeriodUm, brilliance: layout.brilliance })
+      : solveMediaGrating(
+          { targetPeriodUm: options.carrierPeriodUm ?? profile.preferredCarrierPeriodUm, brilliance: layout.brilliance },
+          mediaId,
+        );
+  const lobes = lobeGeometry(options.lightElevationDeg ?? 35, cell.carrier.periodUm, options.lambdaNm ?? 550, profile.trackPitchUm);
+  const du = 0.55 / cell.carrier.periodUm;
+  const glintWedgeDeg = (2 * Math.asin(Math.min(1, GLINT_ACCEPTANCE_DU / Math.max(du, 1e-6))) * 180) / Math.PI;
+  const viewSlotDeg = 360 / layout.views;
+  return {
+    views: layout.views,
+    radialBins: layout.radialBins,
+    angularBins: layout.angularBins,
+    binsPerView: layout.binsPerView,
+    rMinMm: layout.rMinMm,
+    rMaxMm: layout.rMaxMm,
     field,
     viewOfBin,
     cell,
@@ -421,9 +460,9 @@ export function projectMultiviewField(mesh: Mesh, options: MultiviewOptions): Mu
     viewSlotDeg,
     glintWedgeDeg,
     crosstalk: glintWedgeDeg / viewSlotDeg,
-    blurWarning: views > ANGULAR_BLUR_WARNING_VIEWS,
+    blurWarning: layout.views > ANGULAR_BLUR_WARNING_VIEWS,
     darkFieldRatio: dark / field.length,
-    meanCoverage: coverage / views,
+    meanCoverage: layout.coverage,
   };
 }
 

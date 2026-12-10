@@ -112,19 +112,34 @@ export class BluRayTrackGeometry {
   readonly sectorLengthMm: number;
   private readonly f0: number;
 
+  /** Physical sector number of LBA 0. BD-R Layer 0 is 0x00100000. */
+  readonly firstPsn: number;
+
   constructor(
     options: {
       innerRadiusMm?: number;
       trackPitchUm?: number;
       channelBitLengthNm?: number;
+      /**
+       * Channel bits of one 2048-byte user sector, including that format's
+       * sync and merging overhead. Omit it for the BD-R recording-unit average.
+       */
+      channelBitsPerSector?: number;
+      firstPsn?: number;
     } = {},
   ) {
     this.r0 = options.innerRadiusMm ?? INNER_RADIUS_MM;
     this.pitchMm = (options.trackPitchUm ?? TRACK_PITCH_UM) / 1000;
     this.b = this.pitchMm / (2 * Math.PI);
     const bitMm = (options.channelBitLengthNm ?? CHANNEL_BIT_LENGTH_NM) * 1e-6;
-    this.clusterLengthMm = CHANNEL_BITS_PER_RUB * bitMm;
-    this.sectorLengthMm = this.clusterLengthMm / SECTORS_PER_CLUSTER;
+    if (options.channelBitsPerSector !== undefined) {
+      this.sectorLengthMm = options.channelBitsPerSector * bitMm;
+      this.clusterLengthMm = this.sectorLengthMm * SECTORS_PER_CLUSTER;
+    } else {
+      this.clusterLengthMm = CHANNEL_BITS_PER_RUB * bitMm;
+      this.sectorLengthMm = this.clusterLengthMm / SECTORS_PER_CLUSTER;
+    }
+    this.firstPsn = options.firstPsn ?? FIRST_LAYER0_PSN;
     this.f0 = this.primitive(this.r0);
   }
 
@@ -170,7 +185,7 @@ export class BluRayTrackGeometry {
     const revolutionLengthNm = (nextArc - arcMm) * 1e6;
     const sectorOffset = Math.floor(arcMm / this.sectorLengthMm);
     return {
-      psn: FIRST_LAYER0_PSN + sectorOffset,
+      psn: this.firstPsn + sectorOffset,
       sectorOffset,
       clusterIndex: Math.floor(sectorOffset / SECTORS_PER_CLUSTER),
       arcMm,
@@ -188,7 +203,7 @@ export class BluRayTrackGeometry {
   }
 
   locatePsn(psn: number, tangentialPeriodNm?: number): TrackLocation {
-    return this.locateSector(psn - FIRST_LAYER0_PSN, tangentialPeriodNm);
+    return this.locateSector(psn - this.firstPsn, tangentialPeriodNm);
   }
 
   locateCluster(clusterIndex: number, tangentialPeriodNm?: number): TrackLocation {
@@ -206,7 +221,7 @@ export class BluRayTrackGeometry {
     return {
       clusterIndex: Math.floor(sectorOffset / SECTORS_PER_CLUSTER),
       sectorOffset,
-      psn: FIRST_LAYER0_PSN + sectorOffset,
+      psn: this.firstPsn + sectorOffset,
       trackRadiusMm,
       revolution: turns,
       radialErrorUm: (radiusMm - trackRadiusMm) * 1000,

@@ -41,6 +41,16 @@ Vendored UI primitives, hooks, and styling tokens (`src/components/`, `src/hooks
 
 API keys and OAuth tokens you enter in HoloDisc Studio are stored locally in `~/Library/Application Support/HoloDisc/credentials.json` with owner-only `0600` permissions (excluded from Time Machine and cloud backups) and sent directly from your Mac to the selected provider.
 
+## Windows studio
+
+The Windows app in `windows/` is HoloDisc source under the Apache License 2.0. It is packaged with:
+
+- **Electron** and **electron-builder** — MIT License. Used to host the studio UI. Not vendored as source; installed from npm when you build `windows/`.
+- **.NET 8 runtime** — MIT License. `dotnet publish -r win-x64 --self-contained` copies it into `HoloDiscBurn.exe`. HoloDisc does not modify the runtime.
+- **IMAPI2** — Windows system component, used only at burn time. Not redistributed.
+
+EFM and EFM+ code words in `src/bd/modulationTables.ts` are the normative tables from ECMA-130 Annex D and ECMA-267 Annex G, transcribed so the encoder matches what a drive writes. They are interface data from those standards, not a third-party library.
+
 ## Open-Source Runtime Libraries
 
 - **React** and **React DOM** — MIT License.

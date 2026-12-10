@@ -401,6 +401,8 @@ export interface VolumeInfo {
   volumeId: string;
   jolietVolumeId: string;
   date: Date;
+  /** Defaults preserve the historical BD-R hybrid descriptor text. */
+  applicationId?: string;
 }
 
 function rootRecord(t: TreeLayout, date: Date): Uint8Array {
@@ -429,7 +431,7 @@ function volumeDescriptor(t: TreeLayout, vol: VolumeInfo): Uint8Array {
   s.set(rootRecord(t, vol.date), 156);
   text(190, 128, "HOLODISC");
   text(318, 128, "HOLODISC");
-  text(446, 128, "HOLODISC BD-R HOLOGRAM FORGE");
+  text(446, 128, vol.applicationId ?? "HOLODISC BD-R HOLOGRAM FORGE");
   text(574, 128, "HOLODISC 0.2 ISO/IEC 30190 HYBRID MEDIA + HOLOGRAM");
   text(702, 37, "");
   text(739, 37, "");

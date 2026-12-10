@@ -1,0 +1,53 @@
+{
+  "name": "holodisc-windows",
+  "private": true,
+  "version": "2.1.0",
+  "description": "HoloDisc for Windows — preview, encode and burn BD-R, DVD±R and CD-R holograms.",
+  "license": "Apache-2.0",
+  "author": "HoloDisc contributors",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "node scripts/bundle.mjs",
+    "dist": "npm run build && electron-builder --win zip nsis",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "electron": "33.4.11",
+    "electron-builder": "25.1.8",
+    "esbuild": "0.24.2",
+    "typescript": "~5.9.3",
+    "@types/node": "^24.19.4"
+  },
+  "build": {
+    "appId": "app.holodisc.windows",
+    "productName": "HoloDisc",
+    "directories": {
+      "output": "dist-package"
+    },
+    "files": [
+      "dist/**"
+    ],
+    "extraResources": [
+      {
+        "from": "burner/publish",
+        "to": "burner",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        "zip",
+        "nsis"
+      ],
+      "artifactName": "HoloDisc-Windows-${arch}.${ext}",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}
